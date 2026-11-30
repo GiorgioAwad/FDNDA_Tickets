@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getMembershipBlackoutMonths } from "@/lib/membership-config"
 import { Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser, hasRole } from "@/lib/auth"
@@ -9,7 +8,7 @@ import {
     ADMIN_MEMBERSHIP_FREEZE_OPTIONS,
     getEligibleMembershipFreezeMonths,
     getMembershipAnchor,
-    getMembershipExpiry,
+    getPlanMembershipExpiry,
     getMembershipFreezeRanges,
     validateMembershipFreezeMonth,
     type ScanTicket,
@@ -72,7 +71,7 @@ export async function POST(
         const anchor = getMembershipAnchor(scanTicket)
         const duration = ticket.ticketType.membershipDurationMonths ?? 0
         const membershipExpiry = anchor && duration > 0
-            ? getMembershipExpiry(anchor, duration, getMembershipBlackoutMonths(ticket.ticketType.membershipScheduleKey), [
+            ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, anchor, duration, [
                   ...getMembershipFreezeRanges(scanTicket),
                   validation.range,
               ])

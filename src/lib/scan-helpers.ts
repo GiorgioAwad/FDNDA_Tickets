@@ -466,6 +466,27 @@ export const getMembershipExpiry = (
     return addMonthsToDateStr(baseExpiry, extensionMonths)
 }
 
+/**
+ * Expiración según el plan. Verano: vale por meses CALENDARIO completos (enero y
+ * febrero), así que vence el 1 de marzo (exclusivo) aunque el inicio sea el 11
+ * de enero; no admite congelamientos. Resto de planes: ciclo anclado al día de
+ * inicio con blackout + freezes (getMembershipExpiry).
+ */
+export const getPlanMembershipExpiry = (
+    scheduleKey: string | null | undefined,
+    anchor: Date,
+    durationMonths: number,
+    freezes: readonly MembershipFreezeMonthRange[] = []
+): string => {
+    if (isSummerMembership(scheduleKey)) {
+        const startStr = formatDateUTC(anchor)
+        const [sy, sm] = startStr.split("-").map(Number)
+        if (!sy || !sm || durationMonths <= 0) return startStr
+        return addMonthsToParts(sy, sm, 1, durationMonths)
+    }
+    return getMembershipExpiry(anchor, durationMonths, getMembershipBlackoutMonths(scheduleKey), freezes)
+}
+
 export type MembershipAccessStatus = "OK" | "NOT_STARTED" | "EXPIRED" | "BLACKOUT" | "FROZEN" | "NOT_APPLICABLE"
 
 /**
@@ -491,7 +512,9 @@ export const getMembershipAccessStatus = (
     const duration = ticket.ticketType.membershipDurationMonths!
     const freezes = getMembershipFreezeRanges(ticket)
     const startStr = formatDateUTC(anchor)
-    const expiryStr = getMembershipExpiry(anchor, duration, blackout, freezes)
+    const expiryStr = isSummerMembership(ticket.ticketType.membershipScheduleKey)
+        ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, anchor, duration)
+        : getMembershipExpiry(anchor, duration, blackout, freezes)
     const monthOneBased = Number(today.split("-")[1])
 
     if (today < startStr) return { status: "NOT_STARTED", startStr, expiryStr }

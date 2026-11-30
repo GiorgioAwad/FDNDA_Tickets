@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getMembershipBlackoutMonths, isSummerMembership } from "@/lib/membership-config"
+import { isSummerMembership } from "@/lib/membership-config"
 import { Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser, hasRole } from "@/lib/auth"
@@ -12,7 +12,7 @@ import {
     isFixedTermMembership,
     getMembershipAnchor,
     getMembershipPeriod,
-    getMembershipExpiry,
+    getPlanMembershipExpiry,
     getMembershipFreezeRanges,
     type ScanTicket,
 } from "@/lib/scan-helpers"
@@ -97,7 +97,7 @@ export async function POST(
 
         // No permitir fijar un mes fuera de la vigencia de la membresía.
         const freezeRanges = getMembershipFreezeRanges(scanTicket)
-        const expiryStr = getMembershipExpiry(anchor, duration, getMembershipBlackoutMonths(ticket.ticketType.membershipScheduleKey), freezeRanges)
+        const expiryStr = getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, anchor, duration, freezeRanges)
         if (targetStart && targetStart >= expiryStr) {
             return NextResponse.json(
                 { success: false, error: "Tu membresía no tiene un mes siguiente disponible." },

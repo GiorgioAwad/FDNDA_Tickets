@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getMembershipBlackoutMonths, isSummerMembership } from "@/lib/membership-config"
+import { isSummerMembership } from "@/lib/membership-config"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
 import { createQRPayload, generateQRDataURL, formatDateLocal, formatDateUTC, getTodayDateString } from "@/lib/qr"
@@ -15,7 +15,7 @@ import {
 import {
     getMembershipPeriod,
     getMembershipQuotaPeriod,
-    getMembershipExpiry,
+    getPlanMembershipExpiry,
     getMembershipAccessStatus,
     getEligibleMembershipFreezeMonths,
     getMembershipAnchor,
@@ -430,7 +430,7 @@ export async function GET(
         const freezeRanges = getMembershipFreezeRanges(ticket)
         const scheduledFreeze = getMembershipScheduledFreeze(ticket)
         const membershipExpiry = isFixedTerm && membershipAnchor
-            ? getMembershipExpiry(membershipAnchor, ticket.ticketType.membershipDurationMonths!, getMembershipBlackoutMonths(ticket.ticketType.membershipScheduleKey), freezeRanges)
+            ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, membershipAnchor, ticket.ticketType.membershipDurationMonths!, freezeRanges)
             : null
         const membershipAccess = isFixedTerm
             ? getMembershipAccessStatus(ticket, dateStr)

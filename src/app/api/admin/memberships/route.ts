@@ -7,6 +7,7 @@ import { prisma } from "@/lib/prisma"
 import { formatDateUTC } from "@/lib/qr"
 import {
     getMembershipExpiry,
+    getPlanMembershipExpiry,
     getMembershipFreezeRanges,
     type MembershipFreezeMonthRange,
 } from "@/lib/scan-helpers"
@@ -128,7 +129,7 @@ function serializeMembershipTicket(ticket: MembershipTicketRecord) {
     const freezeRanges = getFreezeRanges(ticket)
     const membershipExpiry =
         resolvedStartDate && durationMonths > 0
-            ? getMembershipExpiry(resolvedStartDate, durationMonths, getMembershipBlackoutMonths(ticket.ticketType.membershipScheduleKey), freezeRanges)
+            ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, resolvedStartDate, durationMonths, freezeRanges)
             : null
 
     return {
