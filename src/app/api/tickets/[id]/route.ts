@@ -16,6 +16,8 @@ import {
     getMembershipPeriod,
     getMembershipQuotaPeriod,
     getPlanMembershipExpiry,
+    getMembershipClassesByMonth,
+    getMembershipMonthlyClassLimit,
     getMembershipAccessStatus,
     getEligibleMembershipFreezeMonths,
     getMembershipAnchor,
@@ -401,6 +403,9 @@ export async function GET(
         })
 
         const todayStr = getTodayDateString()
+        // Verano: el cupo del mes son las clases reales de su horario (p. ej. 9 en
+        // enero si empieza el 11); el resto de planes, monthlyClassLimit.
+        if (isMembership) packageDaysCount = getMembershipMonthlyClassLimit(ticket, todayStr)
         const usesPurchasedDates = ticketUsesPurchasedDates({
             eventCategory: ticket.event?.category,
             isMembership,
@@ -685,6 +690,7 @@ export async function GET(
                               : null,
                           membershipExpiry,
                           durationMonths: ticket.ticketType.membershipDurationMonths ?? null,
+                          classesByMonth: getMembershipClassesByMonth(ticket),
                       }
                     : null,
                 monthlySchedule,

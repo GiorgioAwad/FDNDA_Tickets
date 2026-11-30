@@ -11,6 +11,7 @@ import {
     getMembershipQuotaPeriod,
     matchesToday,
     membershipAllowsMultipleDailyScans,
+    getMembershipMonthlyClassLimit,
 } from "@/lib/scan-helpers"
 import { getTodayDateString } from "@/lib/qr"
 import {
@@ -141,7 +142,7 @@ export async function POST(request: NextRequest) {
                 if (display && membershipAllowsMultipleDailyScans(scanTicket)) {
                     const anchor = getMembershipAnchor(scanTicket)
                     const period = anchor ? getMembershipQuotaPeriod(today, anchor) : null
-                    const limit = scanTicket.ticketType.monthlyClassLimit ?? 0
+                    const limit = getMembershipMonthlyClassLimit(scanTicket, today)
 
                     const [monthlyUsed, dailyUsed] = await Promise.all([
                         period

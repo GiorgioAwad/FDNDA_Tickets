@@ -21,6 +21,7 @@ import {
     getMembershipAnchor,
     getMembershipQuotaPeriod,
     membershipAllowsMultipleDailyScans,
+    getMembershipMonthlyClassLimit,
 } from "@/lib/scan-helpers"
 
 export const runtime = "nodejs"
@@ -488,7 +489,7 @@ export async function POST(request: NextRequest) {
         if (membershipAllowsMultipleDailyScans(ticket)) {
             const anchor = getMembershipAnchor(ticket)
             const period = anchor ? getMembershipQuotaPeriod(today, anchor) : null
-            const limit = ticket.ticketType.monthlyClassLimit ?? 0
+            const limit = getMembershipMonthlyClassLimit(ticket, today)
 
             const [todayScans, monthlyUsed] = await Promise.all([
                 prisma.scan.count({

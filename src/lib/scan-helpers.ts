@@ -7,6 +7,7 @@ import {
     getEffectiveMembershipSchedule,
     formatScheduleSummary,
     formatSessionsDaysLabel,
+    weekdayFromDateKey,
     type MembershipScheduleSelection,
 } from "@/lib/membership-schedule"
 
@@ -657,11 +658,57 @@ export const getEligibleMembershipFreezeMonths = (
  * clases consumidas dentro del mes en curso. Lo no usado en meses previos no
  * cuenta (reinicio sin acumular).
  */
+const nextDateStr = (dateStr: string): string => {
+    const [y, m, d] = dateStr.split("-").map(Number)
+    const next = new Date(Date.UTC(y, m - 1, d + 1, 12))
+    return `${next.getUTCFullYear()}-${pad2(next.getUTCMonth() + 1)}-${pad2(next.getUTCDate())}`
+}
+
+/**
+ * Verano: clases que el alumno REALMENTE recibe cada mes = días de su horario
+ * semanal entre el inicio de la membresía y el vencimiento (con inicio el 11 de
+ * enero: 9 en enero y 12 en febrero en 3x; 6 y 8 en 2x). Tope: monthlyClassLimit.
+ * No descuenta feriados. null si no es verano o no tiene horario.
+ */
+export const getMembershipClassesByMonth = (
+    ticket: ScanTicket
+): Array<{ month: string; classes: number }> | null => {
+    const key = ticket.ticketType.membershipScheduleKey
+    if (!isSummerMembership(key)) return null
+    const anchor = getMembershipAnchor(ticket)
+    const duration = ticket.ticketType.membershipDurationMonths ?? 0
+    const selection = parseMembershipScheduleSelection(ticket.membershipSchedule)
+    if (!anchor || duration <= 0 || !selection || selection.sessions.length === 0) return null
+    const weekdays = new Set<number>(selection.sessions.map((s) => s.weekday))
+    const limit = ticket.ticketType.monthlyClassLimit ?? 0
+    const startStr = formatDateUTC(anchor)
+    const expiryStr = getPlanMembershipExpiry(key, anchor, duration)
+    const counts = new Map<string, number>()
+    for (let day = startStr; day < expiryStr; day = nextDateStr(day)) {
+        const month = day.slice(0, 7)
+        if (!counts.has(month)) counts.set(month, 0)
+        if (weekdays.has(weekdayFromDateKey(day))) counts.set(month, counts.get(month)! + 1)
+    }
+    return [...counts].map(([month, classes]) => ({ month, classes: limit > 0 ? Math.min(classes, limit) : classes }))
+}
+
+/**
+ * Cupo de clases del mes que contiene `today`. Verano: clases reales del mes
+ * (antes del inicio, las del primer mes); resto: monthlyClassLimit del plan.
+ */
+export const getMembershipMonthlyClassLimit = (ticket: ScanTicket, today: string): number => {
+    const planLimit = ticket.ticketType.monthlyClassLimit ?? 0
+    const byMonth = getMembershipClassesByMonth(ticket)
+    if (!byMonth || byMonth.length === 0) return planLimit
+    if (today < `${byMonth[0].month}-01`) return byMonth[0].classes
+    return byMonth.find((m) => m.month === today.slice(0, 7))?.classes ?? planLimit
+}
+
 export const buildMembershipMonthlySummary = (
     ticket: ScanTicket,
     today: string
 ): AttendanceSummary => {
-    const limit = ticket.ticketType.monthlyClassLimit ?? 0
+    const limit = getMembershipMonthlyClassLimit(ticket, today)
     const anchor = getMembershipAnchor(ticket)
     const period = anchor ? getMembershipQuotaPeriod(today, anchor) : null
     if (!period) {

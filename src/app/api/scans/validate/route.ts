@@ -39,6 +39,7 @@ import {
     getMembershipPeriod,
     getMembershipQuotaPeriod,
     isWithinEventRange,
+    getMembershipMonthlyClassLimit,
 } from "@/lib/scan-helpers"
 
 export const runtime = "nodejs"
@@ -648,7 +649,7 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
         if (membershipAllowsMultipleDailyScans(ticket)) {
             const anchor = getMembershipAnchor(ticket)
             const period = anchor ? getMembershipQuotaPeriod(today, anchor) : null
-            const limit = ticket.ticketType.monthlyClassLimit ?? 0
+            const limit = getMembershipMonthlyClassLimit(ticket, today)
             const monthlyUsedPromise = period
                 ? prisma.scan.count({
                       where: {

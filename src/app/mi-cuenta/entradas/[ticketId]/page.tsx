@@ -50,6 +50,8 @@ interface TicketDetail {
         membershipStart?: string | null
         membershipExpiry?: string | null
         durationMonths?: number | null
+        // Verano: clases reales por mes según el horario (p. ej. 9 en enero y 12 en febrero).
+        classesByMonth?: Array<{ month: string; classes: number }> | null
     } | null
     membershipFreeze?: {
         applied: {
@@ -504,6 +506,9 @@ export default function TicketDetailPage() {
     }
 
     const remainingCount = Math.max(totalCount - usedDisplayCount, 0)
+    const summerClassesByMonth = ticket.membershipAttendance?.classesByMonth?.length
+        ? ticket.membershipAttendance.classesByMonth
+        : null
 
     const shiftsPerDay = (() => {
         const byDate = new Map<string, number>()
@@ -826,13 +831,27 @@ export default function TicketDetailPage() {
                                                 ? formatDate(ticket.membershipAttendance.membershipStart, { dateStyle: "medium" })
                                                 : "-"}{" "}
                                             al{" "}
-                                            {formatDate(ticket.membershipAttendance.membershipExpiry, { dateStyle: "medium" })}
+                                            {formatDate(
+                                                summerClassesByMonth
+                                                    ? previousDateKey(ticket.membershipAttendance.membershipExpiry)
+                                                    : ticket.membershipAttendance.membershipExpiry,
+                                                { dateStyle: "medium" }
+                                            )}
                                         </p>
-                                        <p className="text-amber-600">
-                                            {ticket.membershipFreeze?.scheduled?.accessExceptions?.includes("2027-01")
-                                                ? "Regreso habilitado en enero de 2027. Febrero conserva la restricción habitual."
-                                                : "No aplica en enero ni febrero; la vigencia se extiende esos meses."}
-                                        </p>
+                                        {summerClassesByMonth ? (
+                                            <p className="font-medium text-gray-700">
+                                                Clases:{" "}
+                                                {summerClassesByMonth
+                                                    .map((m) => `${formatDate(`${m.month}-01`, { month: "long" })} ${m.classes}`)
+                                                    .join(" · ")}
+                                            </p>
+                                        ) : (
+                                            <p className="text-amber-600">
+                                                {ticket.membershipFreeze?.scheduled?.accessExceptions?.includes("2027-01")
+                                                    ? "Regreso habilitado en enero de 2027. Febrero conserva la restricción habitual."
+                                                    : "No aplica en enero ni febrero; la vigencia se extiende esos meses."}
+                                            </p>
+                                        )}
                                         {ticket.membershipFreeze?.applied && (
                                             <p className="text-sky-600">
                                                 La vigencia incluye las extensiones por los congelamientos registrados.
