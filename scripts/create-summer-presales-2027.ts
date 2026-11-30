@@ -47,7 +47,7 @@ const SEDES: Sede[] = [
 const PRICES: Record<string, Array<[number, number]>> = {
     "01": [[640, 520], [680, 560], [720, 600]],
     "03": [[580, 480], [600, 500], [620, 520]],
-    "04": [[440, 380], [460, 400], [480, 420]],
+    "04": [[440, 380], [450, 390], [480, 420]], // VMT P2 rebajada de 460/400 (2026-11-30, set-summer-presale-2027-prices.ts)
 }
 const PRESALE_STARTS = ["2026-11-26", "2026-12-03", "2026-12-10"]
 
