@@ -24,6 +24,11 @@ function usesDailyCapacity(type: DetailCandidateType) {
     )
 }
 
+function formatSoles(value: number) {
+    const sign = value < 0 ? "-" : ""
+    return `${sign}S/ ${Math.abs(value).toFixed(2)}`
+}
+
 function shortDateLabel(value: string) {
     return new Intl.DateTimeFormat("es-PE", {
         day: "2-digit",
@@ -389,6 +394,9 @@ export function ScheduleActions({
                                     {usesDailyCapacity(type)
                                         ? "(cupo por fecha)"
                                         : `(${type.sold}${type.capacity > 0 ? `/${type.capacity}` : ""} vendidos)`}
+                                    {type.price !== detail.ticketType.price
+                                        ? ` · precio distinto: ${formatSoles(type.price)}`
+                                        : ""}
                                 </option>
                             ))}
                         </select>
@@ -458,6 +466,20 @@ export function ScheduleActions({
                             </div>
                         </div>
                     )
+                ) : null}
+
+                {mode === "transfer" &&
+                selectedTargetType &&
+                selectedTargetType.price !== detail.ticketType.price ? (
+                    <p role="status" className="flex gap-2 rounded-xl bg-amber-50 p-4 text-amber-950 ring-1 ring-amber-200">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <span>
+                            El destino cuesta {formatSoles(selectedTargetType.price)} y el carnet se compro a{" "}
+                            {formatSoles(detail.ticketType.price)} (diferencia{" "}
+                            {formatSoles(selectedTargetType.price - detail.ticketType.price)}). La orden y la boleta
+                            no se modifican: el desbalance se gestiona aparte con el cliente.
+                        </span>
+                    </p>
                 ) : null}
 
                 {mode === "transfer" && targetIsFull ? (

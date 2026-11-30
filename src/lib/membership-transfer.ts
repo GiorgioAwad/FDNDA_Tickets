@@ -65,6 +65,8 @@ export interface MembershipTicketTypeSnapshot {
     servilexDisciplineCode: string | null
     servilexPoolCode: string | null
     servilexExtraConfig: unknown
+    /** Si el tipo emite boleta ABIO al pagarse. Ausente = desconocido (no bloquea). */
+    servilexEnabled?: boolean
 }
 
 export interface MembershipInvoiceSnapshot {
@@ -136,6 +138,7 @@ export type MembershipChangeBlockerCode =
     | "SOURCE_SOLD_EMPTY"
     | "TARGET_NOT_EQUIVALENT"
     | "INVOICE_MISSING"
+    | "TARGET_WOULD_INVOICE"
     | "ORDER_PROVIDER_MOCK"
     | "ORDER_ITEM_NOT_INDIVIDUAL"
     | "TARGET_OTHER_EVENT"
@@ -629,13 +632,29 @@ function invoiceBlockers(snapshot: MembershipChangeSnapshot): MembershipChangeBl
     ]
 }
 
-/** Campos en los que el tipo destino debe ser identico para no tocar la boleta. */
+/**
+ * Campos en los que el tipo destino debe ser identico para no tocar la boleta.
+ *
+ * Los codigos ABIO (sucursal, servicio, disciplina, piscina) solo se comparan
+ * dentro del MISMO evento: cada sede factura con los suyos, asi que en un
+ * cambio de sede nunca coinciden. La boleta ya emitida conserva la sucursal
+ * original (igual que scripts/reassign-membership-sites.ts); lo que garantiza
+ * que es "el mismo producto" es plan + duracion + clases, que si se exigen
+ * siempre.
+ *
+ * El precio tampoco se exige entre sedes: el equipo comercial gestiona por
+ * fuera cualquier diferencia con el cliente (decision 2026-11-30). La orden y
+ * la boleta conservan el monto cobrado; la UI avisa la diferencia.
+ */
 function equivalenceBlockers(
     source: MembershipTicketTypeSnapshot,
     target: MembershipTicketTypeSnapshot
 ): MembershipChangeBlocker[] {
+    const crossSite = source.eventId !== target.eventId
     const diffs: string[] = []
-    if (source.price !== target.price) diffs.push(`precio (${source.price} vs ${target.price})`)
+    if (!crossSite && source.price !== target.price) {
+        diffs.push(`precio (${source.price} vs ${target.price})`)
+    }
     if (source.monthlyClassLimit !== target.monthlyClassLimit) {
         diffs.push(`clases al mes (${source.monthlyClassLimit} vs ${target.monthlyClassLimit})`)
     }
@@ -653,14 +672,16 @@ function equivalenceBlockers(
     if (source.membershipScheduleKey !== target.membershipScheduleKey) {
         diffs.push(`plan (${source.membershipScheduleKey} vs ${target.membershipScheduleKey})`)
     }
-    if (source.servilexSucursalCode !== target.servilexSucursalCode) {
-        diffs.push("sucursal del servicio")
+    if (!crossSite) {
+        if (source.servilexSucursalCode !== target.servilexSucursalCode) {
+            diffs.push("sucursal del servicio")
+        }
+        if (source.servilexServiceCode !== target.servilexServiceCode) diffs.push("servicio")
+        if (source.servilexDisciplineCode !== target.servilexDisciplineCode) {
+            diffs.push("disciplina")
+        }
+        if (source.servilexPoolCode !== target.servilexPoolCode) diffs.push("piscina")
     }
-    if (source.servilexServiceCode !== target.servilexServiceCode) diffs.push("servicio")
-    if (source.servilexDisciplineCode !== target.servilexDisciplineCode) {
-        diffs.push("disciplina")
-    }
-    if (source.servilexPoolCode !== target.servilexPoolCode) diffs.push("piscina")
     if (diffs.length === 0) return []
     return [
         {
@@ -721,6 +742,24 @@ function planTransfer(
     }
 
     blockers.push(...equivalenceBlockers(sourceType, targetType))
+
+    // Ningun cambio emite boleta. La sincronizacion de comprobantes
+    // (syncServilexInvoices) vuelve a correr si una orden ya pagada se
+    // re-procesa (IPN tardio, reconcile) y arma las boletas con el tipo ACTUAL
+    // del item: si el origen no facturaba y el destino si, apareceria una
+    // boleta nueva. Las boletas ya emitidas por matricula no se duplican
+    // (isCoveredByIssuedAcMatricula), y presencial/cortesia nunca sincronizan.
+    if (
+        sourceType.servilexEnabled === false &&
+        targetType.servilexEnabled === true &&
+        !PROVIDERS_SIN_BOLETA.has(snapshot.order.provider.trim().toUpperCase())
+    ) {
+        blockers.push({
+            code: "TARGET_WOULD_INVOICE",
+            message:
+                "El tipo actual no emite boleta y el destino si: si la orden se re-procesa se generaria una boleta nueva. Un cambio de sede u horario no debe emitir boleta; elige un destino sin boleta o corrigelo por script.",
+        })
+    }
 
     if (!targetType.isActive) {
         blockers.push({ code: "TARGET_INACTIVE", message: "El tipo destino esta desactivado." })

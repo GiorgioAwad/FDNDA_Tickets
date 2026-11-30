@@ -46,6 +46,7 @@ export const ticketTypeSnapshotSelect = {
     servilexDisciplineCode: true,
     servilexPoolCode: true,
     servilexExtraConfig: true,
+    servilexEnabled: true,
     event: {
         select: {
             id: true,
@@ -155,6 +156,7 @@ export function toTicketTypeSnapshot(
         servilexDisciplineCode: record.servilexDisciplineCode,
         servilexPoolCode: record.servilexPoolCode,
         servilexExtraConfig: record.servilexExtraConfig,
+        servilexEnabled: record.servilexEnabled,
     }
 }
 

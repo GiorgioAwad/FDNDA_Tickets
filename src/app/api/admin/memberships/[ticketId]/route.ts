@@ -239,11 +239,21 @@ export async function GET(
                 capacityByDate: record.ticketType.capacityByDate,
                 allowMultipleDailyScans: record.ticketType.allowMultipleDailyScans,
                 membershipScheduleKey: record.ticketType.membershipScheduleKey,
-                servilexSucursalCode: record.ticketType.servilexSucursalCode,
-                servilexServiceCode: record.ticketType.servilexServiceCode,
-                servilexDisciplineCode: record.ticketType.servilexDisciplineCode,
-                servilexPoolCode: record.ticketType.servilexPoolCode,
-                price: record.ticketType.price,
+                // Mismo criterio que equivalenceBlockers: precio y codigos ABIO
+                // solo se exigen iguales dentro del evento. Otra sede factura
+                // con sus codigos, y una diferencia de precio la gestiona el
+                // equipo con el cliente (la UI la muestra).
+                OR: [
+                    {
+                        eventId: record.eventId,
+                        price: record.ticketType.price,
+                        servilexSucursalCode: record.ticketType.servilexSucursalCode,
+                        servilexServiceCode: record.ticketType.servilexServiceCode,
+                        servilexDisciplineCode: record.ticketType.servilexDisciplineCode,
+                        servilexPoolCode: record.ticketType.servilexPoolCode,
+                    },
+                    { eventId: { not: record.eventId } },
+                ],
             },
             select: ticketTypeSnapshotSelect,
             orderBy: [{ event: { title: "asc" } }, { name: "asc" }],

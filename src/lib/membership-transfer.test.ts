@@ -659,12 +659,74 @@ test("TRANSFER acepta el horario nuevo cuando se indica", () => {
     ])
 })
 
-test("TRANSFER bloquea si el destino cuesta distinto", () => {
+test("TRANSFER entre sedes acepta codigos ABIO propios de la sede destino", () => {
+    // Cada sede factura con su sucursal, servicio y piscina ABIO: un cambio de
+    // sede NUNCA tiene esos codigos iguales. La boleta emitida no se toca.
+    const snapshot = plataSnapshot()
+    snapshot.sourceType = {
+        ...VIDENA_PLATA_TYPE,
+        servilexSucursalCode: "03",
+        servilexServiceCode: "K51",
+        servilexDisciplineCode: "00",
+        servilexPoolCode: "03",
+    }
+    const plan = transferPlan(snapshot, {
+        ...CDM_PLATA_TYPE,
+        servilexSucursalCode: "01",
+        servilexServiceCode: "K14",
+        servilexDisciplineCode: "01",
+        servilexPoolCode: "01",
+    })
+    assert.equal(plan.ok, true, plan.ok ? "" : JSON.stringify(plan.blockers))
+})
+
+test("TRANSFER nunca pasa de un tipo sin boleta a uno con boleta en una orden online", () => {
+    // Si el destino factura y el origen no, re-procesar la orden pagada (IPN
+    // tardio, reconcile) crearia una boleta NUEVA. Un cambio no emite boleta.
+    const snapshot = plataSnapshot()
+    snapshot.order.invoices = []
+    snapshot.sourceType = { ...VIDENA_PLATA_TYPE, servilexEnabled: false }
     assert.ok(
-        transferBlockers(plataSnapshot(), { ...CDM_PLATA_TYPE, price: 890 }).includes(
-            "TARGET_NOT_EQUIVALENT"
+        transferBlockers(snapshot, { ...CDM_PLATA_TYPE, servilexEnabled: true }).includes(
+            "TARGET_WOULD_INVOICE"
         )
     )
+})
+
+test("TRANSFER sin boleta a con boleta se permite en venta presencial", () => {
+    const snapshot = plataSnapshot()
+    snapshot.order.provider = "PRESENCIAL"
+    snapshot.order.invoices = []
+    snapshot.sourceType = { ...VIDENA_PLATA_TYPE, servilexEnabled: false }
+    const plan = transferPlan(snapshot, { ...CDM_PLATA_TYPE, servilexEnabled: true })
+    assert.equal(plan.ok, true, plan.ok ? "" : JSON.stringify(plan.blockers))
+})
+
+test("TRANSFER dentro del mismo evento sigue exigiendo el mismo servicio ABIO", () => {
+    const snapshot = plataSnapshot()
+    snapshot.sourceType = { ...VIDENA_PLATA_TYPE, servilexServiceCode: "K51" }
+    assert.ok(
+        transferBlockers(snapshot, {
+            ...VIDENA_PLATA_TYPE,
+            id: "tt-videna-plata-2",
+            servilexServiceCode: "K52",
+        }).includes("TARGET_NOT_EQUIVALENT")
+    )
+})
+
+test("TRANSFER dentro del mismo evento bloquea si el destino cuesta distinto", () => {
+    assert.ok(
+        transferBlockers(plataSnapshot(), {
+            ...VIDENA_PLATA_TYPE,
+            id: "tt-videna-plata-2",
+            price: 890,
+        }).includes("TARGET_NOT_EQUIVALENT")
+    )
+})
+
+test("TRANSFER entre sedes permite precio distinto (el desbalance lo gestiona el equipo)", () => {
+    const plan = transferPlan(plataSnapshot(), { ...CDM_PLATA_TYPE, price: 890 })
+    assert.equal(plan.ok, true, plan.ok ? "" : JSON.stringify(plan.blockers))
 })
 
 test("TRANSFER bloquea si el destino tiene otro cupo mensual de clases", () => {
