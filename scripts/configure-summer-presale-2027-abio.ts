@@ -6,6 +6,11 @@
  *   npx tsx scripts/configure-summer-presale-2027-abio.ts --slug preventa-2-verano-2027-campo-de-marte --svc3x K14 --svc2x K15
  *   ... --apply
  *
+ * Provincia (solo plan 3x, sede sin planes ABIO previos de los que tomar la piscina):
+ *   ... --slug preventa-1-verano-2027-huanchaco --svc3x K65 --pool 01
+ * --svc2x solo es obligatorio si el evento tiene plan 2x. --pool solo se usa si la
+ * sede no tiene piscina conocida; si la tiene y no coincide, aborta.
+ *
  * ABIO recibe UN código por alumno: el del primer grupo de días de su frecuencia
  * (M-J-S: la hora de Mar/Jue; el sábado no cambia el código). Cada código se
  * verifica contra abio_catalog_schedules (hora y días exactos). Series: la
@@ -25,8 +30,9 @@ const apply = args.includes("--apply")
 const valueOf = (flag: string) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined }
 const slug = valueOf("--slug")
 const services: Record<string, string | undefined> = { [SUMMER_2027_3X_SCHEDULE_KEY]: valueOf("--svc3x"), [SUMMER_2027_2X_SCHEDULE_KEY]: valueOf("--svc2x") }
-if (!slug?.startsWith("preventa-") || !services[SUMMER_2027_3X_SCHEDULE_KEY] || !services[SUMMER_2027_2X_SCHEDULE_KEY]) {
-    console.error("Uso: --slug preventa-N-verano-2027-<sede> --svc3x <código> --svc2x <código> [--apply]")
+const poolArg = valueOf("--pool")
+if (!slug?.startsWith("preventa-") || !services[SUMMER_2027_3X_SCHEDULE_KEY] || (poolArg !== undefined && !/^\d{2}$/.test(poolArg))) {
+    console.error("Uso: --slug preventa-N-verano-2027-<sede> --svc3x <código> [--svc2x <código>] [--pool 01] [--apply]")
     process.exit(1)
 }
 
@@ -73,15 +79,19 @@ async function main() {
         if (!event || event.category !== "ACADEMIA" || !/^preventa-[123]-verano-2027-/.test(event.slug)) throw new Error(`No es una preventa verano 2027: ${slug}`)
         const sucursal: string = event.servilexSucursalCode
         const plans = (await client.query(`SELECT * FROM ticket_types WHERE "eventId"=$1 ORDER BY "sortOrder" ${apply ? "FOR UPDATE" : ""}`, [event.id])).rows
-        if (plans.length !== 2 || plans.some(p => !services[p.membershipScheduleKey])) throw new Error("Planes inesperados en el evento")
+        if (plans.length < 1 || plans.length > 2) throw new Error("Planes inesperados en el evento")
+        const missing = plans.filter(p => !services[p.membershipScheduleKey])
+        if (missing.length) throw new Error(`Falta el código de servicio para ${missing.map(p => p.membershipScheduleKey).join(", ")} (--svc3x / --svc2x)`)
         const orders = (await client.query(`SELECT count(*)::int n FROM order_items WHERE "ticketTypeId" = ANY($1)`, [plans.map(p => p.id)])).rows[0].n
         if (orders) throw new Error("El evento ya tiene órdenes; no se cambia ABIO con ventas en curso")
 
         // Piscina de la sede: la que ya usan sus planes de academia con ABIO.
         const pools = (await client.query(`SELECT DISTINCT t."servilexPoolCode" p FROM ticket_types t JOIN events e ON e.id=t."eventId"
             WHERE e."servilexSucursalCode"=$1 AND e.category='ACADEMIA' AND t."servilexEnabled" AND t."servilexDisciplineCode"=$2 AND t."servilexPoolCode" IS NOT NULL`, [sucursal, DISCIPLINE])).rows
-        if (pools.length !== 1) throw new Error(`Piscina ambigua o desconocida para la sede ${sucursal}: ${pools.map(p => p.p).join(", ")}`)
-        const pool: string = pools[0].p
+        if (pools.length > 1) throw new Error(`Piscina ambigua para la sede ${sucursal}: ${pools.map(p => p.p).join(", ")}`)
+        if (pools.length === 1 && poolArg && pools[0].p !== poolArg) throw new Error(`--pool ${poolArg} no coincide con la piscina ${pools[0].p} que ya usa la sede ${sucursal}`)
+        const pool: string | undefined = pools[0]?.p ?? poolArg
+        if (!pool) throw new Error(`La sede ${sucursal} no tiene piscina ABIO conocida: pasa --pool <código>`)
 
         const planned: Array<{ plan: typeof plans[number]; service: string; codes: Record<string, string>; rows: Array<{ key: string; code: string; start: string; end: string; capacity: number; days: Days }> }> = []
         for (const plan of plans) {

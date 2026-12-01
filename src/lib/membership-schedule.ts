@@ -52,7 +52,9 @@ export interface ScheduleFrequencyOption {
 
 export type SchedulePlanMode = "CHOOSE_FREQUENCY" | "FIXED_FREQUENCY"
 
-export type ScheduleCategoryId = "ADULTOS" | "NINOS"
+// GENERAL = una sola categoría para todas las edades (preventas de verano 2027 en
+// provincia sin separación adultos/niños: "6 - 64 años").
+export type ScheduleCategoryId = "ADULTOS" | "NINOS" | "GENERAL"
 
 /**
  * Categoría (adultos / niños) DENTRO de un plan. La categoría la elige el
@@ -224,6 +226,7 @@ const mj = (hours: HourSlot[]): ScheduleFrequencyOption => ({
 const CATEGORY_LABEL: Record<ScheduleCategoryId, string> = {
     ADULTOS: "Adultos",
     NINOS: "Niños (6 a 17 años)",
+    GENERAL: "Niños y adultos (6 a 64 años)",
 }
 
 const category = (id: ScheduleCategoryId, frequencies: ScheduleFrequencyOption[]): ScheduleCategoryOption => ({
@@ -379,6 +382,95 @@ function summer2027Profiles(sucursalCode: string): Pick<Record<MembershipSchedul
     }
 }
 
+// Preventas 1 y 2 de verano 2027 en provincia ("CUPOS_x_Horario_2027_PROVINCIA.xlsx"):
+// solo el plan 3 veces por semana (L-M-V o M-J-S), cupo propio por franja, por plan
+// y por frecuencia (como en Lima). M-J-S = una hora para Mar/Jue y otra para el
+// sábado, con el horario de sábado de cada sede (pedido del usuario 2026-12-01).
+// Cupo del sábado = el de esa hora entre semana; las horas de sábado que no existen
+// entre semana toman el de la hora más cercana (`saturdayOnlyCaps`).
+// Mansiche separa adultos (+18: 6-8am y desde las 6pm) y niños (6-17: el resto); las
+// demás sedes tienen una sola categoría "6 - 64 años" (GENERAL).
+interface Summer2027ProvinceConfig {
+    caps: Record<string, number>
+    saturdayFrom: string
+    saturdayTo: string
+    saturdayOnlyCaps?: Record<string, number>
+    /** Solo sedes con adultos/niños: hora desde la que la noche es de adultos. */
+    adultEveningFrom?: string
+}
+export const SUMMER_2027_PROVINCE_CONFIG: Record<string, Summer2027ProvinceConfig> = {
+    // Trujillo - Mansiche: 6am-9pm; sábado 6am-2pm.
+    "02": {
+        caps: {
+            "06:00": 2, "07:00": 3, "08:00": 5, "09:00": 5, "10:00": 4, "11:00": 4, "12:00": 3, "13:00": 2,
+            "14:00": 2, "15:00": 3, "16:00": 4, "17:00": 4, "18:00": 4, "19:00": 3, "20:00": 2,
+        },
+        saturdayFrom: "06:00", saturdayTo: "14:00", adultEveningFrom: "18:00",
+    },
+    // Huanchaco: 9am-6pm; sábado 7am-2pm.
+    "05": {
+        caps: { "09:00": 7, "10:00": 7, "11:00": 7, "12:00": 5, "13:00": 3, "14:00": 3, "15:00": 4, "16:00": 7, "17:00": 7 },
+        saturdayFrom: "07:00", saturdayTo: "14:00", saturdayOnlyCaps: { "07:00": 7, "08:00": 7 },
+    },
+    // Videnita (Piura): 8am-8pm; sábado 7am-2pm.
+    "06": {
+        caps: {
+            "08:00": 5, "09:00": 5, "10:00": 5, "11:00": 5, "12:00": 3, "13:00": 3, "14:00": 3, "15:00": 3,
+            "16:00": 5, "17:00": 5, "18:00": 5, "19:00": 3,
+        },
+        saturdayFrom: "07:00", saturdayTo: "14:00", saturdayOnlyCaps: { "07:00": 5 },
+    },
+    // Tingo María: 8am-9pm; sábado 8am-6pm.
+    "07": {
+        caps: {
+            "08:00": 5, "09:00": 5, "10:00": 5, "11:00": 5, "12:00": 3, "13:00": 2, "14:00": 2, "15:00": 3,
+            "16:00": 5, "17:00": 5, "18:00": 5, "19:00": 3, "20:00": 2,
+        },
+        saturdayFrom: "08:00", saturdayTo: "18:00",
+    },
+    // Piura - Piscina Olímpica: 7am-9pm; sábado 6am-2pm.
+    "08": {
+        caps: {
+            "07:00": 3, "08:00": 5, "09:00": 5, "10:00": 5, "11:00": 5, "12:00": 3, "13:00": 2, "14:00": 2,
+            "15:00": 3, "16:00": 4, "17:00": 4, "18:00": 4, "19:00": 3, "20:00": 2,
+        },
+        saturdayFrom: "06:00", saturdayTo: "14:00", saturdayOnlyCaps: { "06:00": 3 },
+    },
+}
+
+function summer2027ProvinceProfiles(sucursalCode: string): Pick<Record<MembershipScheduleKey, MembershipScheduleProfile>, "VERANO_2027_3X"> {
+    const config = SUMMER_2027_PROVINCE_CONFIG[sucursalCode]
+    const slotsFor = (starts: string[]) => starts.map(start => {
+        const capacity = config.caps[start] ?? config.saturdayOnlyCaps?.[start]
+        if (capacity === undefined) throw new Error(`Verano 2027 ${sucursalCode}: sin cupo para las ${start}`)
+        return summer2027Slot(start, capacity)
+    })
+    const weekdayStarts = Object.keys(config.caps).sort()
+    const saturdayStarts: string[] = []
+    for (let h = Number(config.saturdayFrom.slice(0, 2)); h < Number(config.saturdayTo.slice(0, 2)); h++) {
+        saturdayStarts.push(`${String(h).padStart(2, "0")}:00`)
+    }
+    const frequencies = (inCategory: (start: string) => boolean): ScheduleFrequencyOption[] => [
+        lmv(slotsFor(weekdayStarts.filter(inCategory))),
+        mjs(slotsFor(weekdayStarts.filter(inCategory)), slotsFor(saturdayStarts.filter(inCategory))),
+    ]
+    const eveningFrom = config.adultEveningFrom
+    const isAdult = (start: string) => eveningFrom !== undefined && (start < "08:00" || start >= eveningFrom)
+    return {
+        VERANO_2027_3X: {
+            key: SUMMER_2027_3X_SCHEDULE_KEY,
+            label: "Verano 2027 (3 veces por semana)",
+            planMode: "CHOOSE_FREQUENCY",
+            categories: eveningFrom
+                ? [
+                    { id: "ADULTOS", label: "Adultos (18 años a más)", frequencies: frequencies(isAdult) },
+                    { id: "NINOS", label: "Niños (6 a 17 años)", frequencies: frequencies(start => !isAdult(start)) },
+                ]
+                : [category("GENERAL", frequencies(() => true))],
+        },
+    }
+}
+
 export const MEMBERSHIP_SCHEDULES: Record<string, Partial<Record<MembershipScheduleKey, MembershipScheduleProfile>>> = {
     // Campo de Marte
     "01": {
@@ -418,6 +510,12 @@ export const MEMBERSHIP_SCHEDULES: Record<string, Partial<Record<MembershipSched
     // VMT: solo las preventas de verano 2027. La academia regular de VMT sigue
     // con un TicketType por horario (sin membershipScheduleKey).
     "04": summer2027Profiles("04"),
+    // Provincia: solo las preventas de verano 2027 (plan 3 veces por semana).
+    "02": summer2027ProvinceProfiles("02"),
+    "05": summer2027ProvinceProfiles("05"),
+    "06": summer2027ProvinceProfiles("06"),
+    "07": summer2027ProvinceProfiles("07"),
+    "08": summer2027ProvinceProfiles("08"),
 }
 
 /** Sedes que tienen catálogo de horarios configurado. */
@@ -605,7 +703,7 @@ export function parseMembershipScheduleSelection(value: unknown): MembershipSche
     return {
         profileKey: typeof record.profileKey === "string" ? record.profileKey : "",
         sucursalCode: typeof record.sucursalCode === "string" ? record.sucursalCode : "",
-        category: (record.category === "NINOS" ? "NINOS" : "ADULTOS") as ScheduleCategoryId,
+        category: (record.category === "NINOS" || record.category === "GENERAL" ? record.category : "ADULTOS") as ScheduleCategoryId,
         categoryLabel: typeof record.categoryLabel === "string" ? record.categoryLabel : "",
         frequency: (typeof record.frequency === "string" ? record.frequency : "LMV") as ScheduleFrequencyId,
         frequencyLabel: typeof record.frequencyLabel === "string" ? record.frequencyLabel : "",

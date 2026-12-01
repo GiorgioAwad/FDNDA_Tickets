@@ -1280,7 +1280,8 @@ export default function CheckoutPage() {
                                                         if (!profile) return null
                                                         const selection = attendee.membershipSchedule
                                                         const selectedCategory =
-                                                            profile.categories.find((c) => c.id === selection?.category) ?? null
+                                                            profile.categories.find((c) => c.id === selection?.category) ??
+                                                            (profile.categories.length === 1 ? profile.categories[0] : null)
                                                         const chooseFrequency = profile.planMode === "CHOOSE_FREQUENCY"
                                                         const selectedFreqId = selectedCategory
                                                             ? chooseFrequency

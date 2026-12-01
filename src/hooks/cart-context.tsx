@@ -347,7 +347,7 @@ const normalizeMembershipSchedule = (input: unknown): CartMembershipSchedule | u
     if (!input || typeof input !== "object") return undefined
     const record = input as Record<string, unknown>
     const categoryRaw = typeof record.category === "string" ? record.category.trim() : ""
-    const category = categoryRaw === "ADULTOS" || categoryRaw === "NINOS" ? categoryRaw : ""
+    const category = categoryRaw === "ADULTOS" || categoryRaw === "NINOS" || categoryRaw === "GENERAL" ? categoryRaw : ""
     const frequency = typeof record.frequency === "string" ? record.frequency.trim() : ""
     const hours: Record<string, string> = {}
     if (record.hours && typeof record.hours === "object") {

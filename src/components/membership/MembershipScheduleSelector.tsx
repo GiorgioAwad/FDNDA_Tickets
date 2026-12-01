@@ -22,7 +22,9 @@ interface Props {
  */
 export function MembershipScheduleSelector({ profile, value, onChange, disabled }: Props) {
     const hours = value.hours ?? {}
-    const selectedCategory = profile.categories.find((c) => c.id === value.category) ?? null
+    const selectedCategory =
+        profile.categories.find((c) => c.id === value.category) ??
+        (profile.categories.length === 1 ? profile.categories[0] : null)
     const chooseFrequency = profile.planMode === "CHOOSE_FREQUENCY"
     const selectedFreqId = selectedCategory
         ? chooseFrequency

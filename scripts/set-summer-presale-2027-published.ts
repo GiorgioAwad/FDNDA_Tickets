@@ -25,8 +25,11 @@ const allowNoAbio = args.includes("--sin-abio")
 const valueOf = (flag: string) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined }
 const preventa = valueOf("--preventa")
 const sede = valueOf("--sede")
-if (publish === unpublish || !["1", "2", "3"].includes(preventa ?? "") || (sede && !["campo-de-marte", "videna", "vmt"].includes(sede))) {
-    console.error("Uso: --preventa 1|2|3 (--publish | --unpublish) [--sede campo-de-marte|videna|vmt] [--sin-abio] [--apply]")
+// Sin --sede = las 3 de Lima. --sede provincia = las 5 de provincia (solo preventas 1 y 2).
+const LIMA_SEDES = ["campo-de-marte", "videna", "vmt"]
+const PROVINCIA_SEDES = ["trujillo-mansiche", "huanchaco", "videnita-piura", "tingo-maria", "piura-olimpica"]
+if (publish === unpublish || !["1", "2", "3"].includes(preventa ?? "") || (sede && sede !== "provincia" && ![...LIMA_SEDES, ...PROVINCIA_SEDES].includes(sede))) {
+    console.error(`Uso: --preventa 1|2|3 (--publish | --unpublish) [--sede ${[...LIMA_SEDES, ...PROVINCIA_SEDES, "provincia"].join("|")}] [--sin-abio] [--apply]`)
     process.exit(1)
 }
 
@@ -57,7 +60,7 @@ async function invalidateCache(events: Array<{ id: string; slug: string }>) {
 async function main() {
     let inTransaction = false
     try {
-        const slugs = (sede ? [sede] : ["campo-de-marte", "videna", "vmt"]).map(s => `preventa-${preventa}-verano-2027-${s}`)
+        const slugs = (sede === "provincia" ? PROVINCIA_SEDES : sede ? [sede] : LIMA_SEDES).map(s => `preventa-${preventa}-verano-2027-${s}`)
         await client.connect()
         await client.query(apply ? "BEGIN" : "BEGIN READ ONLY")
         inTransaction = true

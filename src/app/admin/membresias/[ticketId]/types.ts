@@ -161,7 +161,7 @@ export interface ScheduleProfile {
     label: string
     planMode: "CHOOSE_FREQUENCY" | "FIXED_FREQUENCY"
     categories: Array<{
-        id: "ADULTOS" | "NINOS"
+        id: "ADULTOS" | "NINOS" | "GENERAL"
         label: string
         frequencies: Array<{
             id: string
