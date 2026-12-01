@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { UserRole } from "@prisma/client"
 
 import { ADMIN_MESSAGES } from "@/lib/admin-messages"
+import { logAdminAction } from "@/lib/admin-action-log"
 import { resolveAbioSucursalName } from "@/lib/abio-sucursales"
 import { getCurrentUser } from "@/lib/auth"
 import { onEventUpdated } from "@/lib/cached-queries"
@@ -102,6 +103,13 @@ export async function POST(request: NextRequest) {
             user.id
         )
         await onEventUpdated(created.id)
+        await logAdminAction({
+            actorEmail: user.email,
+            area: "TEMPORADA",
+            action: "CREAR_DESDE_COPIA",
+            targetId: created.id,
+            summary: { sourceEventId: body.sourceEventId, title: created.title, startDate: body.startDate, endDate: body.endDate },
+        })
         return NextResponse.json({ success: true, data: { id: created.id, slug: created.slug, title: created.title } })
     } catch (error) {
         if (error instanceof EventDuplicationError) {

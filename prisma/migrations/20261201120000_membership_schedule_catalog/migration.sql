@@ -32,3 +32,20 @@ CREATE TABLE "membership_schedule_catalog_changes" (
 
 CREATE INDEX "membership_schedule_catalog_changes_sucursalCode_key_createdAt_idx"
     ON "membership_schedule_catalog_changes"("sucursalCode", "key", "createdAt");
+
+-- Bitácora de acciones operativas del panel.
+CREATE TABLE "admin_action_logs" (
+    "id" TEXT NOT NULL,
+    "actorEmail" TEXT NOT NULL,
+    "area" TEXT NOT NULL,
+    "action" TEXT NOT NULL,
+    "targetId" TEXT,
+    "reason" TEXT,
+    "summary" JSONB,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+    CONSTRAINT "admin_action_logs_pkey" PRIMARY KEY ("id")
+);
+
+CREATE INDEX "admin_action_logs_area_createdAt_idx" ON "admin_action_logs"("area", "createdAt");
+CREATE INDEX "admin_action_logs_targetId_idx" ON "admin_action_logs"("targetId");

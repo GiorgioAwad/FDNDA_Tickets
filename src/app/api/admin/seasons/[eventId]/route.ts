@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { UserRole } from "@prisma/client"
 
 import { ADMIN_MESSAGES } from "@/lib/admin-messages"
+import { logAdminAction } from "@/lib/admin-action-log"
 import { getCurrentUser } from "@/lib/auth"
 import { onEventUpdated } from "@/lib/cached-queries"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
@@ -96,12 +97,20 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             }
             await applyAbioMembershipLink(plan, `ASISTENTE_TEMPORADA:${user.email}`)
             await onEventUpdated(eventId)
+            await logAdminAction({
+                actorEmail: user.email,
+                area: "TEMPORADA",
+                action: "ENLAZAR_ABIO",
+                targetId: eventId,
+                summary: { pool: plan.pool, serviceStartDate: plan.serviceStartDate, types: plan.types.map((t) => ({ name: t.name, service: t.serviceCode, horarios: t.rows.length })) },
+            })
             return NextResponse.json({ success: true, data: { plan } })
         }
 
         if (body.action === "PRICES") {
             const changes = await updateSeasonPrices({ eventId, prices: body.prices ?? {}, updateTexts: body.updateTexts !== false })
             await onEventUpdated(eventId)
+            await logAdminAction({ actorEmail: user.email, area: "TEMPORADA", action: "CAMBIAR_PRECIOS", targetId: eventId, reason: body.reason ?? null, summary: changes })
             return NextResponse.json({ success: true, data: { changes } })
         }
 
@@ -123,11 +132,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
                         { status: 409 }
                     )
                 }
-                if (blocking.length > 0) {
-                    console.warn(`[temporadas] ${user.email} publicó ${eventId} sin ABIO: ${reason}`)
-                }
             }
             await prisma.event.update({ where: { id: eventId }, data: { isPublished: body.publish } })
+            await logAdminAction({
+                actorEmail: user.email,
+                area: "TEMPORADA",
+                action: body.publish ? (body.withoutAbioReason?.trim() ? "PUBLICAR_SIN_ABIO" : "PUBLICAR") : "OCULTAR",
+                targetId: eventId,
+                reason: body.withoutAbioReason?.trim() || null,
+            })
             // Limpia la caché del evento y del listado: sin esto la web seguía
             // mostrando (u ocultando) el evento hasta que expirara.
             await onEventUpdated(eventId)

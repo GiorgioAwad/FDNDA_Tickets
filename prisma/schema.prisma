@@ -1198,3 +1198,20 @@ model MembershipScheduleCatalogChange {
   @@index([sucursalCode, key, createdAt])
   @@map("membership_schedule_catalog_changes")
 }
+
+// Bitácora de acciones operativas del panel (cupos de piscina, temporadas,
+// ABIO, publicación): quién, cuándo, sobre qué y por qué.
+model AdminActionLog {
+  id         String   @id @default(cuid())
+  actorEmail String
+  area       String
+  action     String
+  targetId   String?
+  reason     String?  @db.Text
+  summary    Json?
+  createdAt  DateTime @default(now())
+
+  @@index([area, createdAt])
+  @@index([targetId])
+  @@map("admin_action_logs")
+}
