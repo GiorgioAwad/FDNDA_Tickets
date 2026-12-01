@@ -8,6 +8,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { AttendeeActions } from "./AttendeeActions"
+import { DocumentActions } from "./DocumentActions"
+import { ExceptionalScheduleActions } from "./ExceptionalScheduleActions"
 import { FreezeActions } from "./FreezeActions"
 import { ScheduleActions, type Plan } from "./ScheduleActions"
 import type { MembershipDetail } from "./types"
@@ -287,6 +289,8 @@ export default function MembershipDetailPage({
             />
 
             <AttendeeActions detail={detail} onRenamed={() => void load()} />
+            <DocumentActions detail={detail} onChanged={() => void load()} />
+            <ExceptionalScheduleActions detail={detail} onApplied={() => void load()} />
 
             <FreezeActions detail={detail} onFrozen={() => void load()} />
 
@@ -309,7 +313,11 @@ export default function MembershipDetailPage({
                                         <Badge variant="outline">
                                             {row.before.field === "ATTENDEE_NAME"
                                                 ? "Nombre"
-                                                : row.kind === "SCHEDULE"
+                                                : row.before.field === "ATTENDEE_DNI"
+                                                  ? "Documento"
+                                                  : row.reason.startsWith("[HORARIO ESPECIAL]")
+                                                    ? "Horario especial"
+                                                    : row.kind === "SCHEDULE"
                                                   ? "Horario"
                                                   : "Tipo / sede"}
                                         </Badge>
@@ -319,7 +327,7 @@ export default function MembershipDetailPage({
                                         </span>
                                     </div>
                                     <p className="mt-2 text-slate-700">
-                                        {row.before.field === "ATTENDEE_NAME" ? (
+                                        {row.before.field === "ATTENDEE_NAME" || row.before.field === "ATTENDEE_DNI" ? (
                                             <>
                                                 {row.before.scheduleSummary}
                                                 {" → "}
