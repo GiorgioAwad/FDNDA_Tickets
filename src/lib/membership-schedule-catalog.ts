@@ -8,7 +8,7 @@
  *   alumnos que su cupo. Si eso pasara, TODAS las ventas y confirmaciones de pago
  *   del plan fallarían (assertMembershipSlotCapacity re-valida cada reserva).
  */
-import { Prisma } from "@prisma/client"
+import type { Prisma } from "@prisma/client"
 
 import {
     formatScheduleSummary,
