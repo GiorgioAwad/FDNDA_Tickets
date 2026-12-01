@@ -91,6 +91,7 @@ const adminNavigation: NavGroup[] = [
         title: "Reportes",
         items: [
             { label: "Reportes", href: "/admin/reportes", icon: FileText },
+            { label: "Reporte de membresías", href: "/admin/reportes/membresias", icon: FileText },
             { label: "Cupos y horarios", href: "/admin/reportes/cupos", icon: CalendarClock },
             { label: "Compradores piscina", href: "/admin/reportes/piscina-libre", icon: Waves },
             { label: "Reporte merch", href: "/admin/reportes/merch", icon: ShoppingBag },
