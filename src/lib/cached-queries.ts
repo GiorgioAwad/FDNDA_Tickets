@@ -280,7 +280,18 @@ export async function getCachedEventBySlugWithTicketTypes(slug: string): Promise
  * Invalidar cache cuando se actualiza un evento
  */
 export async function onEventUpdated(eventId: string, slug?: string): Promise<void> {
-    await invalidateEventCache(eventId, slug)
+    // Sin el slug quedaba viva la caché de la página pública del evento
+    // (event:slug:...): publicar/ocultar o cambiar precios no se veía hasta que
+    // expiraba. Se busca aquí para que ningún llamador tenga que acordarse.
+    let resolvedSlug = slug
+    if (!resolvedSlug) {
+        try {
+            resolvedSlug = (await prisma.event.findUnique({ where: { id: eventId }, select: { slug: true } }))?.slug
+        } catch {
+            resolvedSlug = undefined
+        }
+    }
+    await invalidateEventCache(eventId, resolvedSlug)
 }
 
 /**
