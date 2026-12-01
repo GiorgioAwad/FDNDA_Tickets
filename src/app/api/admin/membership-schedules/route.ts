@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { Prisma, UserRole } from "@prisma/client"
 
 import { ADMIN_MESSAGES } from "@/lib/admin-messages"
-import { resolveAbioSucursalName } from "@/lib/abio-sucursales"
+import { ABIO_EVENT_SUCURSALES, resolveAbioSucursalName } from "@/lib/abio-sucursales"
 import { getCurrentUser } from "@/lib/auth"
 import { onEventUpdated } from "@/lib/cached-queries"
 import {
@@ -84,6 +84,7 @@ export async function GET() {
             }
         })
         const knownSucursales = [...new Set([
+            ...ABIO_EVENT_SUCURSALES.map((s) => s.code),
             ...eventSucursales.map((e) => e.servilexSucursalCode).filter(Boolean),
             ...sucursales,
         ])].sort().map((code) => ({ code, name: resolveAbioSucursalName(code) }))
