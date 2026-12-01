@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from "react"
 import { useSession } from "next-auth/react"
+import { safeLocalStorage } from "@/lib/safe-storage"
 import { normalizeMerchCategory } from "@/lib/merch-category"
 
 export interface MerchCartItem {
@@ -92,14 +93,14 @@ export function MerchCartProvider({ children }: { children: React.ReactNode }) {
     const getSnapshot = useCallback(() => {
         if (typeof window === "undefined") return "[]"
         if (cartKey === GUEST_CART_KEY) {
-            const ts = window.localStorage.getItem(GUEST_CART_TS_KEY)
+            const ts = safeLocalStorage.getItem(GUEST_CART_TS_KEY)
             if (ts && Date.now() - Number(ts) > GUEST_CART_TTL_MS) {
-                window.localStorage.removeItem(GUEST_CART_KEY)
-                window.localStorage.removeItem(GUEST_CART_TS_KEY)
+                safeLocalStorage.removeItem(GUEST_CART_KEY)
+                safeLocalStorage.removeItem(GUEST_CART_TS_KEY)
                 return "[]"
             }
         }
-        return window.localStorage.getItem(cartKey) ?? "[]"
+        return safeLocalStorage.getItem(cartKey) ?? "[]"
     }, [cartKey])
 
     const subscribe = useCallback((listener: Listener) => {
@@ -125,11 +126,11 @@ export function MerchCartProvider({ children }: { children: React.ReactNode }) {
     const updateItems = useCallback(
         (updater: (current: MerchCartItem[]) => MerchCartItem[]) => {
             if (typeof window === "undefined") return
-            const current = parseItems(window.localStorage.getItem(cartKey) ?? "[]")
+            const current = parseItems(safeLocalStorage.getItem(cartKey) ?? "[]")
             const next = updater(current)
-            window.localStorage.setItem(cartKey, JSON.stringify(next))
+            safeLocalStorage.setItem(cartKey, JSON.stringify(next))
             if (cartKey === GUEST_CART_KEY && next.length > 0) {
-                window.localStorage.setItem(GUEST_CART_TS_KEY, String(Date.now()))
+                safeLocalStorage.setItem(GUEST_CART_TS_KEY, String(Date.now()))
             }
             emit()
         },
@@ -174,7 +175,7 @@ export function MerchCartProvider({ children }: { children: React.ReactNode }) {
 
     const clearCart = useCallback(() => {
         if (typeof window === "undefined") return
-        window.localStorage.setItem(cartKey, "[]")
+        safeLocalStorage.setItem(cartKey, "[]")
         emit()
     }, [cartKey])
 

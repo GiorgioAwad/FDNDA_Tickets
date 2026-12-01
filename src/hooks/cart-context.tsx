@@ -2,6 +2,7 @@
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react"
 import { useSession } from "next-auth/react"
+import { safeLocalStorage } from "@/lib/safe-storage"
 import { buildNaturalPersonFullName, splitNaturalPersonName } from "@/lib/billing"
 import { resolveBuyerDocType } from "@/lib/identity-document"
 
@@ -513,16 +514,16 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
 
         // Check TTL for guest cart
         if (cartKey === GUEST_CART_KEY) {
-            const ts = window.localStorage.getItem(GUEST_CART_TS_KEY)
+            const ts = safeLocalStorage.getItem(GUEST_CART_TS_KEY)
             if (ts && Date.now() - Number(ts) > GUEST_CART_TTL_MS) {
-                window.localStorage.removeItem(GUEST_CART_KEY)
-                window.localStorage.removeItem(GUEST_CART_TS_KEY)
-                window.localStorage.removeItem(`${GUEST_CART_KEY}:billing`)
+                safeLocalStorage.removeItem(GUEST_CART_KEY)
+                safeLocalStorage.removeItem(GUEST_CART_TS_KEY)
+                safeLocalStorage.removeItem(`${GUEST_CART_KEY}:billing`)
                 return "[]"
             }
         }
 
-        return window.localStorage.getItem(cartKey) ?? "[]"
+        return safeLocalStorage.getItem(cartKey) ?? "[]"
     }, [cartKey])
 
     const subscribe = useCallback((listener: CartListener) => {
@@ -557,11 +558,11 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         const authenticatedBillingKey = `${authenticatedCartKey}:billing`
 
         // Migrate guest cart items
-        const guestItems = window.localStorage.getItem(GUEST_CART_KEY)
+        const guestItems = safeLocalStorage.getItem(GUEST_CART_KEY)
         if (guestItems && guestItems !== "[]") {
-            const existingUserItems = window.localStorage.getItem(authenticatedCartKey)
+            const existingUserItems = safeLocalStorage.getItem(authenticatedCartKey)
             if (!existingUserItems || existingUserItems === "[]") {
-                window.localStorage.setItem(authenticatedCartKey, guestItems)
+                safeLocalStorage.setItem(authenticatedCartKey, guestItems)
             } else {
                 const userParsed = parseCartItems(existingUserItems)
                 const guestParsed = parseCartItems(guestItems)
@@ -570,24 +571,24 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
                     ...userParsed,
                     ...guestParsed.filter((g) => !userTicketIds.has(getCartItemKey(g)))
                 ]
-                window.localStorage.setItem(authenticatedCartKey, JSON.stringify(merged))
+                safeLocalStorage.setItem(authenticatedCartKey, JSON.stringify(merged))
             }
-            window.localStorage.removeItem(GUEST_CART_KEY)
+            safeLocalStorage.removeItem(GUEST_CART_KEY)
         }
 
         // Migrate guest billing data
         const guestBillingKey = `${GUEST_CART_KEY}:billing`
-        const guestBilling = window.localStorage.getItem(guestBillingKey)
+        const guestBilling = safeLocalStorage.getItem(guestBillingKey)
         if (guestBilling) {
-            if (!window.localStorage.getItem(authenticatedBillingKey)) {
-                window.localStorage.setItem(authenticatedBillingKey, guestBilling)
+            if (!safeLocalStorage.getItem(authenticatedBillingKey)) {
+                safeLocalStorage.setItem(authenticatedBillingKey, guestBilling)
             }
-            window.localStorage.removeItem(guestBillingKey)
+            safeLocalStorage.removeItem(guestBillingKey)
         }
 
         // Clean up legacy key
-        if (window.localStorage.getItem(LEGACY_CART_KEY)) {
-            window.localStorage.removeItem(LEGACY_CART_KEY)
+        if (safeLocalStorage.getItem(LEGACY_CART_KEY)) {
+            safeLocalStorage.removeItem(LEGACY_CART_KEY)
         }
 
         emitCartChange()
@@ -596,12 +597,12 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     const updateItems = (updater: (current: CartItem[]) => CartItem[]) => {
         if (typeof window === "undefined") return
         if (!cartKey) return
-        const current = parseCartItems(window.localStorage.getItem(cartKey) ?? "[]")
+        const current = parseCartItems(safeLocalStorage.getItem(cartKey) ?? "[]")
         const next = updater(current)
-        window.localStorage.setItem(cartKey, JSON.stringify(next))
+        safeLocalStorage.setItem(cartKey, JSON.stringify(next))
         // Refresh TTL timestamp for guest cart
         if (cartKey === GUEST_CART_KEY && next.length > 0) {
-            window.localStorage.setItem(GUEST_CART_TS_KEY, String(Date.now()))
+            safeLocalStorage.setItem(GUEST_CART_TS_KEY, String(Date.now()))
         }
         emitCartChange()
     }
@@ -819,7 +820,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     const getBillingSnapshot = useCallback(() => {
         if (typeof window === "undefined") return JSON.stringify(DEFAULT_BILLING_DATA)
         if (!billingKey) return JSON.stringify(DEFAULT_BILLING_DATA)
-        return window.localStorage.getItem(billingKey) ?? JSON.stringify(DEFAULT_BILLING_DATA)
+        return safeLocalStorage.getItem(billingKey) ?? JSON.stringify(DEFAULT_BILLING_DATA)
     }, [billingKey])
 
     const rawBilling = useSyncExternalStore(subscribe, getBillingSnapshot, () => JSON.stringify(DEFAULT_BILLING_DATA))
@@ -848,7 +849,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
     const updateBillingData = (field: keyof BillingData, value: string) => {
         if (typeof window === "undefined") return
         if (!billingKey) return
-        const current = JSON.parse(window.localStorage.getItem(billingKey) ?? JSON.stringify(DEFAULT_BILLING_DATA))
+        const current = JSON.parse(safeLocalStorage.getItem(billingKey) ?? JSON.stringify(DEFAULT_BILLING_DATA))
         const updated = { ...current, [field]: value }
         // Reset doc number and address when switching document type
         if (field === "documentType") {
@@ -865,7 +866,7 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
             updated.buyerDocType = resolveBuyerDocType(current.documentType, value)
             updated.buyerDocNumber = ""
         }
-        window.localStorage.setItem(billingKey, JSON.stringify(updated))
+        safeLocalStorage.setItem(billingKey, JSON.stringify(updated))
         emitCartChange()
     }
 
@@ -875,19 +876,19 @@ export function CartProvider({ children }: { children: React.ReactNode }) {
         if (typeof window === "undefined") return
         if (!billingKey) return
         const current = JSON.parse(
-            window.localStorage.getItem(billingKey) ?? JSON.stringify(DEFAULT_BILLING_DATA)
+            safeLocalStorage.getItem(billingKey) ?? JSON.stringify(DEFAULT_BILLING_DATA)
         )
         const updated = { ...current, ...data }
-        window.localStorage.setItem(billingKey, JSON.stringify(updated))
+        safeLocalStorage.setItem(billingKey, JSON.stringify(updated))
         emitCartChange()
     }
 
     const clearCart = () => {
         if (typeof window === "undefined") return
         if (!cartKey) return
-        window.localStorage.setItem(cartKey, "[]")
+        safeLocalStorage.setItem(cartKey, "[]")
         if (billingKey) {
-            window.localStorage.removeItem(billingKey)
+            safeLocalStorage.removeItem(billingKey)
         }
         emitCartChange()
     }

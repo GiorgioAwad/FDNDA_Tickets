@@ -22,5 +22,9 @@ Sentry.init({
         "AbortError",
         "Network request failed",
         "Load failed",
+        // Script propio del navegador interno de Facebook/Instagram en Android:
+        // llama a su puente Java cuando la app ya cerró el WebView. No es
+        // nuestro código ni afecta al usuario.
+        "Java object is gone",
     ],
 })
