@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { getCurrentUser, hasRole } from "@/lib/auth"
 import { planCarnetIssuance } from "@/lib/carnet-issuance"
 import { buildPanelSourceRef, type CarnetIssuanceInput } from "@/lib/carnet-issuance-rules"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -12,6 +13,7 @@ export const runtime = "nodejs"
 // doble clic choque contra la guarda de duplicados en vez de crear dos
 // carnets.
 export async function POST(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || !hasRole(user.role, "ADMIN")) {

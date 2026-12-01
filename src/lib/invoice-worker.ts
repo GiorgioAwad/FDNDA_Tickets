@@ -7,6 +7,7 @@ import {
     getServilexMissingConfig,
     sendServilexInvoice,
 } from "@/lib/servilex"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 type InvoiceQueueItem = Awaited<ReturnType<typeof loadInvoices>>[number]
 
@@ -199,6 +200,7 @@ export async function processInvoiceQueue(maxJobs: number = 10): Promise<{
     failed: number
     skipped: number
 }> {
+    await ensureMembershipScheduleCatalog()
     const config = getServilexConfig()
     if (!config.enabled || isProcessing) {
         return { processed: 0, failed: 0, skipped: 0 }

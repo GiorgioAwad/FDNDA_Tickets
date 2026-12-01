@@ -9,11 +9,13 @@ import {
     type CarnetIssuanceInput,
 } from "@/lib/carnet-issuance-rules"
 import { prisma } from "@/lib/prisma"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
 export async function POST(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || !hasRole(user.role, "ADMIN")) {
@@ -89,6 +91,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function GET() {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || !hasRole(user.role, "ADMIN")) {

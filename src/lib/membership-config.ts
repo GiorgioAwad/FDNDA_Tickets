@@ -24,8 +24,14 @@ export const SUMMER_MEMBERSHIP_SCHEDULE_KEYS: readonly string[] = [
     SUMMER_2027_2X_SCHEDULE_KEY,
 ]
 
+/**
+ * Plan de verano: los de la lista y cualquier plan cuyo código empiece con
+ * "VERANO_" (convención para los planes creados desde /admin/horarios, p. ej.
+ * VERANO_2028_3X). Así una temporada nueva hereda vencimiento a fin de febrero,
+ * clases reales por mes y meses calendario sin pedir un deploy.
+ */
 export const isSummerMembership = (scheduleKey?: string | null): boolean =>
-    Boolean(scheduleKey && SUMMER_MEMBERSHIP_SCHEDULE_KEYS.includes(scheduleKey))
+    Boolean(scheduleKey && (SUMMER_MEMBERSHIP_SCHEDULE_KEYS.includes(scheduleKey) || scheduleKey.startsWith("VERANO_")))
 
 /** Summer passes use consecutive calendar months, including January and February. */
 export const getMembershipBlackoutMonths = (scheduleKey?: string | null): readonly number[] =>

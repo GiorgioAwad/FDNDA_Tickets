@@ -3,6 +3,7 @@ import { processEmailQueue } from "@/lib/email-worker"
 import { processInvoiceQueue } from "@/lib/invoice-worker"
 import { reconcilePendingIzipayOrders } from "@/lib/izipay-reconciliation"
 import { expirePendingOrders } from "@/lib/order-expiration"
+import { startMembershipScheduleCatalogRefresh } from "@/lib/membership-schedule-catalog"
 
 type WorkerTask = {
     name: string
@@ -111,6 +112,10 @@ console.log("[worker] starting background loops", {
     izipayReconcileIntervalMs: IZIPAY_RECONCILE_INTERVAL_MS,
     expireOrdersIntervalMs: EXPIRE_ORDERS_INTERVAL_MS,
 })
+
+// Horarios de membresía editados en /admin/horarios (boletas y confirmaciones
+// de pago los validan).
+startMembershipScheduleCatalogRefresh()
 
 for (const task of tasks) {
     startLoop(task)

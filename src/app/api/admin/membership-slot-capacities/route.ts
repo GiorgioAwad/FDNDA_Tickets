@@ -10,6 +10,7 @@ import {
     type MembershipSlotInventoryReport,
 } from "@/lib/membership-slot-inventory"
 import { prisma } from "@/lib/prisma"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -31,6 +32,7 @@ async function loadEventReports(eventId: string): Promise<MembershipSlotInventor
 
 /** Planes del evento con cupo por franja: cupo, pagados y pendientes por horario. */
 export async function GET(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         if (!(await requireAdmin())) {
             return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
@@ -48,6 +50,7 @@ export async function GET(request: NextRequest) {
 
 /** Body: { ticketTypeId, capacities: { "<clave de franja>": number } } */
 export async function PUT(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const admin = await requireAdmin()
         if (!admin) {

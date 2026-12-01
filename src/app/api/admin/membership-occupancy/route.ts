@@ -13,6 +13,7 @@ import {
     getMembershipAnchor,
     getMembershipPeriod,
 } from "@/lib/scan-helpers"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -23,6 +24,7 @@ async function requireAdmin() {
 }
 
 export async function GET(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         if (!(await requireAdmin())) {
             return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })

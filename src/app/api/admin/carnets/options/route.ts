@@ -5,6 +5,7 @@ import { getMembershipScheduleProfile } from "@/lib/membership-schedule"
 import { prisma } from "@/lib/prisma"
 import { usesTicketDateCapacity } from "@/lib/ticket-date-capacity"
 import { getEventActiveThreshold } from "@/lib/utils"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -12,6 +13,7 @@ export const runtime = "nodejs"
 const iso = (date: Date | null) => (date ? date.toISOString() : null)
 
 export async function GET(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || !hasRole(user.role, "ADMIN")) {

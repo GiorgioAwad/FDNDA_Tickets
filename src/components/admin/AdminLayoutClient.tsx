@@ -38,6 +38,10 @@ import {
     IdCard,
     Building2,
     Waves,
+    BookOpen,
+    CalendarRange,
+    Clock3,
+    Sparkles,
 } from "lucide-react"
 
 interface NavItem {
@@ -59,6 +63,15 @@ const adminNavigation: NavGroup[] = [
             { label: "Dashboard", href: "/admin", icon: LayoutDashboard },
             { label: "Eventos", href: "/admin/eventos", icon: Calendar },
             { label: "Asistencia manual", href: "/admin/asistencia", icon: UserCheck },
+        ],
+    },
+    {
+        title: "Operación",
+        items: [
+            { label: "Guía de tareas", href: "/admin/guia", icon: BookOpen },
+            { label: "Horarios de membresía", href: "/admin/horarios", icon: Clock3 },
+            { label: "Nueva temporada", href: "/admin/temporadas", icon: Sparkles },
+            { label: "Piscina: cupos del mes", href: "/admin/piscina", icon: CalendarRange },
         ],
     },
     {

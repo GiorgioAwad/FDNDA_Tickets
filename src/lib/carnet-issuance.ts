@@ -13,6 +13,7 @@ import {
     type CarnetPlan,
     type CarnetValidationResult,
 } from "@/lib/carnet-issuance-rules"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 const TICKET_TYPE_SELECT = {
     id: true,
@@ -62,6 +63,7 @@ const contextFailure = (message: string): CarnetValidationResult => ({
 export async function planCarnetIssuance(
     input: CarnetIssuanceInput
 ): Promise<CarnetValidationResult> {
+    await ensureMembershipScheduleCatalog()
     const user = await prisma.user.findUnique({
         where: { id: input.userId },
         select: { id: true, email: true, name: true },
@@ -125,6 +127,7 @@ export async function issueCarnet(
     plan: CarnetPlan,
     actor: { id: string; email: string }
 ): Promise<{ orderId: string; ticketCode: string; emailSent: boolean; emailError: string | null }> {
+    await ensureMembershipScheduleCatalog()
     const now = new Date()
 
     const created = await prisma.$transaction(async (tx) => {

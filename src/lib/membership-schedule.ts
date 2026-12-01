@@ -280,7 +280,7 @@ export type MembershipScheduleKey = (typeof MEMBERSHIP_SCHEDULE_KEYS)[number]
 
 // Compatibilidad con claves antiguas (categoría + plan) por si quedó alguna
 // entrada configurada antes de mover la categoría al checkout.
-const LEGACY_KEY_ALIASES: Record<string, MembershipScheduleKey> = {
+const LEGACY_KEY_ALIASES: Record<string, string> = {
     ADULTOS_BRONCE: "BRONCE",
     NINOS_BRONCE: "BRONCE",
     ADULTOS_PLATA: "PLATA",
@@ -518,8 +518,6 @@ export const MEMBERSHIP_SCHEDULES: Record<string, Partial<Record<MembershipSched
     "08": summer2027ProvinceProfiles("08"),
 }
 
-/** Sedes que tienen catálogo de horarios configurado. */
-export const MEMBERSHIP_SCHEDULE_SUCURSALES = Object.keys(MEMBERSHIP_SCHEDULES)
 
 /**
  * Devuelve el perfil de horario para una sede + clave, o null si no aplica
@@ -531,17 +529,247 @@ export function getMembershipScheduleProfile(
     scheduleKey: string | null | undefined
 ): MembershipScheduleProfile | null {
     if (!sucursalCode || !scheduleKey) return null
-    const resolvedKey = LEGACY_KEY_ALIASES[scheduleKey] ?? (scheduleKey as MembershipScheduleKey)
-    return MEMBERSHIP_SCHEDULES[sucursalCode]?.[resolvedKey] ?? null
+    const resolvedKey = LEGACY_KEY_ALIASES[scheduleKey] ?? scheduleKey
+    // 1) Catálogo editado en el panel (BD), 2) catálogo del código.
+    const catalog = getCatalogRegistry()
+    const id = catalogKey(sucursalCode, resolvedKey)
+    const fromDb = catalog.profiles[id]
+    if (fromDb) return fromDb
+    if (catalog.disabled.has(id)) return null
+    return getCodeMembershipScheduleProfile(sucursalCode, resolvedKey)
 }
 
-/** Claves válidas para una sede (para poblar el dropdown del admin). */
-export function getMembershipScheduleKeysForSucursal(sucursalCode: string | null | undefined): MembershipScheduleKey[] {
-    if (!sucursalCode) return []
+/** Perfil tal como está en el código (sin lo editado en el panel). */
+export function getCodeMembershipScheduleProfile(
+    sucursalCode: string | null | undefined,
+    scheduleKey: string | null | undefined
+): MembershipScheduleProfile | null {
+    if (!sucursalCode || !scheduleKey) return null
+    const resolvedKey = LEGACY_KEY_ALIASES[scheduleKey] ?? scheduleKey
+    const profiles = MEMBERSHIP_SCHEDULES[sucursalCode] as Record<string, MembershipScheduleProfile | undefined> | undefined
+    return profiles?.[resolvedKey] ?? null
+}
+
+/** Planes del código para una sede (sin lo del panel). */
+export function getCodeMembershipScheduleKeys(sucursalCode: string): string[] {
     const profiles = MEMBERSHIP_SCHEDULES[sucursalCode]
     if (!profiles) return []
     return MEMBERSHIP_SCHEDULE_KEYS.filter((key) => Boolean(profiles[key]))
 }
+
+/** Claves válidas para una sede (para poblar el dropdown del admin). */
+export function getMembershipScheduleKeysForSucursal(sucursalCode: string | null | undefined): string[] {
+    if (!sucursalCode) return []
+    const keys = new Set<string>(getCodeMembershipScheduleKeys(sucursalCode))
+    for (const id of Object.keys(getCatalogRegistry().profiles)) {
+        const [code, key] = id.split("|")
+        if (code === sucursalCode) keys.add(key)
+    }
+    return [...keys].filter((key) => getMembershipScheduleProfile(sucursalCode, key) !== null)
+}
+
+/** Sedes con algún catálogo de horario (código o panel). */
+export function getMembershipScheduleSucursales(): string[] {
+    const codes = new Set(Object.keys(MEMBERSHIP_SCHEDULES))
+    for (const id of Object.keys(getCatalogRegistry().profiles)) codes.add(id.split("|")[0])
+    return [...codes].sort()
+}
+
+// ── Catálogo editable desde el panel (BD) ─────────────────────────────────────
+//
+// Los horarios editados en /admin/horarios viven en la tabla
+// membership_schedule_catalogs. El servidor (y el worker) los cargan en este
+// registro en memoria (ver membership-schedule-catalog.ts) y el navegador los
+// recibe de /api/membership-schedules. Vive en globalThis a propósito: Next
+// empaqueta rutas e instrumentation por separado y el registro tiene que ser
+// UNO por proceso.
+
+export interface MembershipScheduleCatalogEntry {
+    sucursalCode: string
+    key: string
+    isActive: boolean
+    profile: unknown
+}
+
+interface CatalogRegistry {
+    profiles: Record<string, MembershipScheduleProfile>
+    /** Planes del código desactivados desde el panel. */
+    disabled: Set<string>
+    loadedAt: number
+}
+
+const REGISTRY_SYMBOL = "__fdndaMembershipScheduleCatalog"
+
+function catalogKey(sucursalCode: string, key: string): string {
+    return `${sucursalCode}|${key}`
+}
+
+function getCatalogRegistry(): CatalogRegistry {
+    const holder = globalThis as unknown as Record<string, CatalogRegistry | undefined>
+    if (!holder[REGISTRY_SYMBOL]) {
+        holder[REGISTRY_SYMBOL] = { profiles: {}, disabled: new Set(), loadedAt: 0 }
+    }
+    return holder[REGISTRY_SYMBOL]!
+}
+
+/** Reemplaza el catálogo editado en el panel. Lo llama el cargador (servidor) o
+ *  el navegador al recibir /api/membership-schedules. */
+export function setMembershipScheduleCatalog(entries: MembershipScheduleCatalogEntry[]): void {
+    const profiles: Record<string, MembershipScheduleProfile> = {}
+    const disabled = new Set<string>()
+    for (const entry of entries) {
+        const id = catalogKey(entry.sucursalCode, entry.key)
+        if (!entry.isActive) {
+            disabled.add(id)
+            continue
+        }
+        const checked = validateMembershipScheduleProfileDefinition({ ...(entry.profile as object), key: entry.key })
+        // Una fila corrupta no puede tumbar las ventas: se ignora y se usa la
+        // del código (si existe). El editor no deja guardar filas inválidas.
+        if (checked.ok) profiles[id] = checked.profile
+    }
+    const registry = getCatalogRegistry()
+    registry.profiles = profiles
+    registry.disabled = disabled
+    registry.loadedAt = Date.now()
+}
+
+export function getMembershipScheduleCatalogLoadedAt(): number {
+    return getCatalogRegistry().loadedAt
+}
+
+const FREQUENCY_IDS: readonly ScheduleFrequencyId[] = ["LMV", "MJS", "LV", "MJ"]
+const CATEGORY_IDS: readonly ScheduleCategoryId[] = ["ADULTOS", "NINOS", "GENERAL"]
+const DAY_SHORT = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"]
+
+/** Etiquetas sugeridas para el editor del panel. */
+export const DEFAULT_FREQUENCY_LABELS: Readonly<Record<ScheduleFrequencyId, string>> = FREQ_LABEL
+export const DEFAULT_CATEGORY_LABELS: Readonly<Record<ScheduleCategoryId, string>> = CATEGORY_LABEL
+export const DEFAULT_FREQUENCY_DAY_GROUPS: Readonly<Record<ScheduleFrequencyId, Array<Omit<ScheduleDayGroup, "hours">>>> = {
+    LMV: [{ id: "main", label: "Lunes, Miércoles y Viernes", weekdays: [1, 3, 5] }],
+    MJS: [
+        { id: "weekday", label: "Martes y Jueves", weekdays: [2, 4] },
+        { id: "saturday", label: "Sábado", weekdays: [6] },
+    ],
+    LV: [{ id: "main", label: "Lunes a Viernes", weekdays: [1, 2, 3, 4, 5] }],
+    MJ: [{ id: "main", label: "Martes y Jueves", weekdays: [2, 4] }],
+}
+
+const asObject = (value: unknown): Record<string, unknown> =>
+    value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+
+/**
+ * Valida una definición de plan escrita en el panel. Devuelve TODOS los
+ * problemas encontrados, en palabras del equipo, para mostrarlos juntos.
+ */
+export function validateMembershipScheduleProfileDefinition(
+    raw: unknown
+): { ok: true; profile: MembershipScheduleProfile } | { ok: false; errors: string[] } {
+    const errors: string[] = []
+    const record = asObject(raw)
+    const key = typeof record.key === "string" ? record.key.trim().toUpperCase() : ""
+    if (!/^[A-Z0-9_]{2,40}$/.test(key)) {
+        errors.push("El código del plan solo puede tener letras, números y guion bajo (ej. VERANO_2028_3X).")
+    }
+    const label = typeof record.label === "string" ? record.label.trim() : ""
+    if (label.length < 2) errors.push("Escribe el nombre del plan (ej. Verano 3 veces por semana).")
+    const planMode: SchedulePlanMode | null =
+        record.planMode === "FIXED_FREQUENCY" || record.planMode === "CHOOSE_FREQUENCY" ? record.planMode : null
+    if (!planMode) errors.push("Indica si el alumno elige la frecuencia o si es fija.")
+    const rawCategories = Array.isArray(record.categories) ? record.categories : []
+    if (rawCategories.length === 0) errors.push("Agrega al menos una categoría (adultos, niños o general).")
+    const categories: ScheduleCategoryOption[] = []
+    const seenCategories = new Set<string>()
+    for (const rawCategory of rawCategories) {
+        const c = asObject(rawCategory)
+        const id = c.id as ScheduleCategoryId
+        if (!CATEGORY_IDS.includes(id)) {
+            errors.push(`Categoría desconocida "${String(c.id)}". Usa Adultos, Niños o General.`)
+            continue
+        }
+        if (seenCategories.has(id)) errors.push(`La categoría ${CATEGORY_LABEL[id]} está repetida.`)
+        seenCategories.add(id)
+        const categoryLabel = typeof c.label === "string" && c.label.trim() ? c.label.trim() : CATEGORY_LABEL[id]
+        const rawFrequencies = Array.isArray(c.frequencies) ? c.frequencies : []
+        if (rawFrequencies.length === 0) errors.push(`${categoryLabel}: agrega al menos una frecuencia.`)
+        if (planMode === "FIXED_FREQUENCY" && rawFrequencies.length > 1) {
+            errors.push(`${categoryLabel}: un plan de frecuencia fija solo puede tener una frecuencia.`)
+        }
+        const frequencies: ScheduleFrequencyOption[] = []
+        const seenFrequencies = new Set<string>()
+        for (const rawFrequency of rawFrequencies) {
+            const f = asObject(rawFrequency)
+            const fid = f.id as ScheduleFrequencyId
+            if (!FREQUENCY_IDS.includes(fid)) {
+                errors.push(`${categoryLabel}: frecuencia desconocida "${String(f.id)}".`)
+                continue
+            }
+            if (seenFrequencies.has(fid)) errors.push(`${categoryLabel}: la frecuencia ${FREQ_LABEL[fid]} está repetida.`)
+            seenFrequencies.add(fid)
+            const frequencyLabel = typeof f.label === "string" && f.label.trim() ? f.label.trim() : FREQ_LABEL[fid]
+            const where = `${categoryLabel} · ${frequencyLabel}`
+            const rawGroups = Array.isArray(f.dayGroups) ? f.dayGroups : []
+            if (rawGroups.length === 0) errors.push(`${where}: faltan los días.`)
+            const dayGroups: ScheduleDayGroup[] = []
+            const seenGroupIds = new Set<string>()
+            const coveredDays = new Set<number>()
+            for (const rawGroup of rawGroups) {
+                const g = asObject(rawGroup)
+                const gid = typeof g.id === "string" ? g.id.trim() : ""
+                if (!/^[a-z0-9_-]{1,20}$/i.test(gid)) errors.push(`${where}: un grupo de días no tiene identificador válido.`)
+                if (seenGroupIds.has(gid)) errors.push(`${where}: el grupo "${gid}" está repetido.`)
+                seenGroupIds.add(gid)
+                const weekdays = (Array.isArray(g.weekdays) ? g.weekdays : []).filter(
+                    (w): w is number => typeof w === "number" && Number.isInteger(w) && w >= 0 && w <= 6
+                )
+                if (weekdays.length === 0) errors.push(`${where}: el grupo "${gid}" no tiene días.`)
+                for (const w of weekdays) {
+                    if (coveredDays.has(w)) errors.push(`${where}: el día ${DAY_SHORT[w]} aparece en dos grupos.`)
+                    coveredDays.add(w)
+                }
+                const groupLabel =
+                    typeof g.label === "string" && g.label.trim() ? g.label.trim() : weekdays.map((w) => DAY_SHORT[w]).join(", ")
+                const rawHours = Array.isArray(g.hours) ? g.hours : []
+                if (rawHours.length === 0) errors.push(`${where} · ${groupLabel}: agrega al menos un horario.`)
+                const hours: HourSlot[] = []
+                const seenHours = new Set<string>()
+                for (const rawHour of rawHours) {
+                    const h = asObject(rawHour)
+                    const start = typeof h.start === "string" ? h.start.trim() : ""
+                    const end = typeof h.end === "string" ? h.end.trim() : ""
+                    const startMin = toMinutes(start)
+                    const endMin = toMinutes(end)
+                    if (startMin === null || endMin === null || endMin <= startMin) {
+                        errors.push(
+                            `${where} · ${groupLabel}: el horario "${start || "?"} a ${end || "?"}" no es válido (usa HH:MM y que termine después de empezar).`
+                        )
+                        continue
+                    }
+                    if (seenHours.has(`${start}-${end}`)) errors.push(`${where} · ${groupLabel}: el horario ${start}-${end} está repetido.`)
+                    seenHours.add(`${start}-${end}`)
+                    const capacity = h.capacity
+                    const hasCapacity = capacity !== undefined && capacity !== null && capacity !== ""
+                    if (hasCapacity && (typeof capacity !== "number" || !Number.isInteger(capacity) || capacity < 0)) {
+                        errors.push(`${where} · ${groupLabel} ${start}-${end}: el cupo debe ser un número entero (0 o más).`)
+                    }
+                    hours.push(hasCapacity && typeof capacity === "number" ? { start, end, capacity } : { start, end })
+                }
+                hours.sort((a, b) => a.start.localeCompare(b.start))
+                dayGroups.push({
+                    id: gid,
+                    label: groupLabel,
+                    weekdays: [...weekdays].sort((a, b) => a - b) as Weekday[],
+                    hours,
+                })
+            }
+            frequencies.push({ id: fid, label: frequencyLabel, dayGroups })
+        }
+        categories.push({ id, label: categoryLabel, frequencies })
+    }
+    if (errors.length > 0 || !planMode) return { ok: false, errors }
+    return { ok: true, profile: { key, label, planMode, categories } }
+}
+
 
 // ── Formato / labels ──────────────────────────────────────────────────────────
 

@@ -13,6 +13,7 @@ import { getAbioCatalogConfig } from "@/lib/abio-catalog"
 import { Prisma } from "@prisma/client"
 import { parseDateOnly } from "@/lib/utils"
 import { assertDateCapacityNotBelowSold } from "@/lib/ticket-date-inventory"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const runtime = "nodejs"
 
@@ -189,6 +190,7 @@ const normalizeDateCapacities = (
 }
 
 export async function POST(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
 
@@ -441,6 +443,7 @@ export async function POST(request: NextRequest) {
 }
 
 export async function PUT(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
 
@@ -840,6 +843,7 @@ export async function PUT(request: NextRequest) {
 }
 
 export async function DELETE(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
 

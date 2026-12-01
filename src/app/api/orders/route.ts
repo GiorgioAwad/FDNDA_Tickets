@@ -32,6 +32,7 @@ import { z } from "zod"
 import { enforceMembershipSlotInventory } from "@/lib/membership-slot-inventory"
 import { isSummerMembership } from "@/lib/membership-config"
 import { resolveAcademiaAbioSchedule } from "@/lib/abio-membership-schedule"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const runtime = "nodejs"
 
@@ -70,6 +71,7 @@ const shiftLabelsMatch = (left: unknown, right: unknown): boolean => {
 }
 
 export async function POST(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
 

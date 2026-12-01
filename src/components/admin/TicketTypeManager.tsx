@@ -1,5 +1,6 @@
 "use client"
 
+import { useMembershipScheduleCatalog } from "@/lib/use-membership-schedule-catalog"
 import { useEffect, useMemo, useState } from "react"
 import { isSummerMembership } from "@/lib/membership-config"
 import { hasMembershipAbioScheduleMapping } from "@/lib/abio-membership-schedule"
@@ -251,6 +252,8 @@ export function TicketTypeManager({
     eventAcademiaWeeklyFrequency,
 }: TicketTypeManagerProps) {
     const isAcademia = eventCategory === "ACADEMIA"
+    // Planes de horario creados en /admin/horarios (además de los del código).
+    useMembershipScheduleCatalog()
     const suggestedAcademiaClasses =
         isAcademia && eventAcademiaWeeklyFrequency && eventAcademiaWeeklyFrequency > 0
             ? eventAcademiaWeeklyFrequency * 4 // default a 4 semanas

@@ -19,6 +19,7 @@ import {
     usesTicketDateCapacity,
 } from "@/lib/ticket-date-capacity"
 import { Prisma, type InvoiceStatus } from "@prisma/client"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export interface FulfillOrderResult {
     success: boolean
@@ -395,6 +396,7 @@ export async function fulfillPaidOrder({
     providerTransactionId,
     allowCancelledRecovery = false,
 }: FulfillOrderInput): Promise<FulfillOrderResult> {
+    await ensureMembershipScheduleCatalog()
     const order = await prisma.order.findUnique({
         where: { id: orderId },
         include: {

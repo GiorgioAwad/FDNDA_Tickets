@@ -16,6 +16,7 @@ import {
     getMembershipFreezeRanges,
     type ScanTicket,
 } from "@/lib/scan-helpers"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const runtime = "nodejs"
 
@@ -27,6 +28,7 @@ export async function POST(
     request: NextRequest,
     context: { params: Promise<{ ticketId: string }> }
 ) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user) {

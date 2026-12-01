@@ -20,6 +20,7 @@ import {
     MembershipSlotCapacityExceededError,
 } from "@/lib/membership-slot-capacity"
 import { assertMembershipSlotCapacityForScheduleChange } from "@/lib/membership-slot-inventory"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -30,6 +31,7 @@ export async function POST(
     request: NextRequest,
     { params }: { params: Promise<{ ticketId: string }> }
 ) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || user.role !== UserRole.ADMIN) {

@@ -32,6 +32,7 @@ import {
     releaseTicketTypeDateInventory,
     reserveTicketTypeDateInventory,
 } from "@/lib/ticket-date-inventory"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -42,6 +43,7 @@ export async function POST(
     request: NextRequest,
     { params }: { params: Promise<{ ticketId: string }> }
 ) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || user.role !== UserRole.ADMIN) {

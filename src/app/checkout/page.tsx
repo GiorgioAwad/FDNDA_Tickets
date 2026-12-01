@@ -1,5 +1,6 @@
 "use client"
 
+import { useMembershipScheduleCatalog } from "@/lib/use-membership-schedule-catalog"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import dynamic from "next/dynamic"
 import { useRouter } from "next/navigation"
@@ -426,15 +427,20 @@ export default function CheckoutPage() {
 
     // Membresías de natación con horario semanal fijo: resuelve el perfil de
     // horario (sede + clave) que viene en el item del carrito.
+    // Horarios editados en /admin/horarios: hasta que lleguen, no se deja pagar
+    // una membresía con horario (podría validarse contra el catálogo viejo).
+    const scheduleCatalog = useMembershipScheduleCatalog()
     const getScheduleProfileForItem = useCallback(
         (item: (typeof items)[number]) =>
             getMembershipScheduleProfile(item.membershipScheduleSucursal, item.membershipScheduleKey),
-        []
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [scheduleCatalog.ready]
     )
 
     const hasMissingMembershipSchedule = useMemo(
         () =>
             items.some((item) => {
+                if (item.membershipScheduleKey && !scheduleCatalog.ready) return true
                 const profile = getScheduleProfileForItem(item)
                 if (!profile) return false
                 return item.attendees.some(
@@ -446,7 +452,7 @@ export default function CheckoutPage() {
                         ).ok
                 )
             }),
-        [getScheduleProfileForItem, items]
+        [getScheduleProfileForItem, items, scheduleCatalog.ready]
     )
 
     const boletaFullName = useMemo(

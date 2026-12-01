@@ -38,6 +38,7 @@ import {
     getPoolSlotShiftLabel,
     getPoolSlotStartMinutes,
 } from "@/lib/pool-bag"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
 
@@ -87,6 +88,7 @@ export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ id: string }> }
 ) {
+    await ensureMembershipScheduleCatalog()
     const { id: rawId } = await params
     const { searchParams } = new URL(request.url)
     const dateParam = searchParams.get("date")

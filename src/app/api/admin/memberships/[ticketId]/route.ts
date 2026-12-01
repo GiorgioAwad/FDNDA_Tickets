@@ -43,6 +43,7 @@ import {
     parseTicketScheduleConfig,
 } from "@/lib/ticket-schedule"
 import { isPoolBagTicketType } from "@/lib/pool-bag"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -56,6 +57,7 @@ export async function GET(
     request: NextRequest,
     { params }: { params: Promise<{ ticketId: string }> }
 ) {
+    await ensureMembershipScheduleCatalog()
     try {
         if (!(await requireAdmin())) {
             return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })

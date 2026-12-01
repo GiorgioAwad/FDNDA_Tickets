@@ -10,6 +10,7 @@ import {
     type ServilexPayloadSource,
     type ServilexSourceOrder,
 } from "@/lib/servilex"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 export const dynamic = "force-dynamic"
 
@@ -201,6 +202,7 @@ function mapOrderToPreviewSource(order: {
 }
 
 export async function GET(request: NextRequest) {
+    await ensureMembershipScheduleCatalog()
     try {
         const user = await getCurrentUser()
         if (!user || !hasRole(user.role, "ADMIN")) {

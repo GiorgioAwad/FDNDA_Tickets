@@ -10,10 +10,12 @@ import {
     parseSlotCapacityOverrides,
     profileHasSlotCapacity,
 } from "@/lib/membership-slot-capacity"
+import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 
 type SlotDb = Pick<Prisma.TransactionClient, "$queryRaw" | "ticketType">
 
 async function loadLimitedProfile(db: SlotDb, ticketTypeId: string) {
+    await ensureMembershipScheduleCatalog()
     const type = await db.ticketType.findUniqueOrThrow({
         where: { id: ticketTypeId },
         select: {
