@@ -13,6 +13,7 @@
  * de la transacción, con el ticket bloqueado) sobre el mismo estado.
  */
 import { buildNaturalPersonFullName } from "@/lib/billing"
+import { locateTicketAttendee } from "@/lib/membership-transfer"
 
 export class AttendeeRenameError extends Error {}
 
@@ -26,7 +27,6 @@ export interface AttendeeNameInput {
 export const ATTENDEE_NAME_PART_MAX = 60
 
 const clean = (value: unknown): string => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "")
-const sameName = (a: unknown, b: unknown) => clean(a).toLocaleUpperCase("es-PE") === clean(b).toLocaleUpperCase("es-PE")
 const asRecord = (value: unknown): Record<string, unknown> | null =>
     value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null
 
@@ -77,13 +77,13 @@ export function planAttendeeRename(input: AttendeeRenamePlanInput): AttendeeRena
     if (attendees.length === 1) {
         index = 0
     } else {
-        const matches = attendees
-            .map((raw, i) => ({ i, a: asRecord(raw) }))
-            .filter(({ a }) => a && sameName(a.name, ticket.attendeeName) && clean(a.dni) === clean(ticket.attendeeDni))
-        if (matches.length !== 1) {
-            throw new AttendeeRenameError("La compra agrupa varios asistentes y no se pudo identificar el de este carnet sin ambigüedad.")
+        const located = locateTicketAttendee(attendees, ticket)
+        if (located.index === null) {
+            throw new AttendeeRenameError(
+                `Esta compra incluye ${attendees.length} alumnos y no se pudo saber cuál es el de este carnet: ni el DNI ni el nombre coinciden con uno solo. Escribe a soporte técnico con el código del carnet.`
+            )
         }
-        index = matches[0].i
+        index = located.index
     }
     const current = asRecord(attendees[index])
     if (!current) throw new AttendeeRenameError("Los datos del asistente no tienen un formato válido.")

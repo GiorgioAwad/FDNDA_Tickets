@@ -193,11 +193,11 @@ export function ScheduleActions({
                     `/api/admin/membership-occupancy?eventId=${occupancyEventId}`,
                     { cache: "no-store" }
                 )
-                if (!response.ok) throw new Error("No se pudo cargar la ocupacion")
+                if (!response.ok) throw new Error("No se pudo cargar cuántos alumnos hay por horario. Recarga la página.")
                 const payload = await response.json()
                 if (cancelled) return
                 if (!payload.success || !payload.data.occupancy) {
-                    throw new Error("No se pudo cargar la ocupacion")
+                    throw new Error("No se pudo cargar cuántos alumnos hay por horario. Recarga la página.")
                 }
                 const map: Record<string, number> = {}
                 for (const cell of payload.data.occupancy.dayLoad) {
@@ -283,7 +283,7 @@ export function ScheduleActions({
                 // sin esto, response.json() revienta con un SyntaxError del
                 // navegador en ingles (Tarea 10, hallazgo menor).
                 if (seq !== requestSeqRef.current) return
-                setError("No se pudo interpretar la respuesta del servidor.")
+                setError("El servidor respondió algo inesperado y no se guardó nada. Recarga la página e intenta de nuevo; si se repite, avisa a soporte técnico.")
                 setPlan(null)
                 return
             }
@@ -301,7 +301,7 @@ export function ScheduleActions({
                 if (Array.isArray(payload.blockers) && payload.blockers.length > 0) {
                     setBlockers(payload.blockers)
                 } else {
-                    setError(payload.error ?? "No se pudo completar la operacion.")
+                    setError(payload.error ?? "No se pudo completar el cambio y no se guardó nada. Intenta de nuevo.")
                 }
                 setPlan(null)
                 return
@@ -320,7 +320,7 @@ export function ScheduleActions({
             }
         } catch (err) {
             if (seq !== requestSeqRef.current) return
-            setError(err instanceof Error ? err.message : "Error de red")
+            setError(err instanceof Error && err.message !== "Failed to fetch" ? err.message : "No hay conexión con el servidor. Revisa tu internet e intenta de nuevo; no se guardó nada.")
             setPlan(null)
         } finally {
             if (seq === requestSeqRef.current) setBusy(false)
@@ -639,7 +639,7 @@ export function ScheduleActions({
                         className="mt-1"
                     />
                     <span id="membership-change-reason-help" className="mt-1 block text-xs text-slate-500">
-                        Minimo 5 caracteres; si autorizas sobrecupo, minimo 10.
+                        Mínimo 5 caracteres; si autorizas sobrecupo, mínimo 10 (quién lo autorizó y por qué).
                     </span>
                 </label>
 
@@ -647,11 +647,12 @@ export function ScheduleActions({
                     <div role="alert" className="space-y-2 rounded-lg bg-red-50 p-3 text-red-800">
                         <p className="flex items-center gap-2 font-medium">
                             <AlertTriangle className="h-4 w-4" />
-                            No se puede aplicar
+                            No se puede hacer este cambio todavía
                         </p>
-                        <ul className="list-inside list-disc space-y-1">
-                            {blockers.map((blocker) => (
-                                <li key={blocker.code}>{blocker.message}</li>
+                        <p className="text-sm">No se modificó nada. Revisa lo siguiente:</p>
+                        <ul className="list-outside list-disc space-y-1 pl-5">
+                            {blockers.map((blocker, index) => (
+                                <li key={`${blocker.code}-${index}`}>{blocker.message}</li>
                             ))}
                         </ul>
                     </div>
@@ -743,6 +744,7 @@ function PlanColumn({
             <p className="text-slate-600">Sede {state.sucursalCode ?? "—"}</p>
             <p className="text-slate-600">{state.scheduleSummary}</p>
             {state.monthlyNote ? <p className="text-amber-800">{state.monthlyNote}</p> : null}
+            {state.familyNote ? <p className="text-sky-800">{state.familyNote}</p> : null}
             <p className="text-slate-500">
                 Vendidos origen {state.sourceSold}
                 {state.targetSold !== null ? ` · destino ${state.targetSold}` : ""}

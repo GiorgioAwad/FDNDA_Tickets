@@ -33,7 +33,7 @@ test("en una compra de varios asistentes cambia solo el del carnet (nombre + DNI
     assert.equal((plan.attendeeData[1] as Record<string, unknown>).name, "Lucía Bustamante")
     assert.throws(
         () => planAttendeeRename({ ticket, orderStatus: "PAID", attendeeData: [attendee, attendee], name: normalizeAttendeeNameInput({ firstName: "Ana", lastNamePaternal: "Ruiz" }) }),
-        /ambigüedad/
+        /no se pudo saber cuál es el de este carnet/
     )
 })
 

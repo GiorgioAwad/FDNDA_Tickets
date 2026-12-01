@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ADMIN_MESSAGES } from "@/lib/admin-messages"
 import { Prisma, UserRole } from "@prisma/client"
 
 import { getCurrentUser } from "@/lib/auth"
@@ -51,7 +52,7 @@ export async function POST(
     try {
         const user = await getCurrentUser()
         if (!user || user.role !== UserRole.ADMIN) {
-            return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
+            return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unauthorized }, { status: 401 })
         }
         const { ticketId } = await params
         const body = (await request.json().catch(() => null)) as {
@@ -65,7 +66,7 @@ export async function POST(
         const reason = body?.reason?.trim() ?? ""
         if (reason.length < 5) {
             return NextResponse.json(
-                { success: false, error: "Indica el motivo del cambio (mínimo 5 caracteres)." },
+                { success: false, error: ADMIN_MESSAGES.reasonRequired },
                 { status: 400 }
             )
         }
@@ -118,6 +119,6 @@ export async function POST(
             return NextResponse.json({ success: false, error: error.message }, { status: 409 })
         }
         console.error("Error al cambiar el nombre del asistente:", error)
-        return NextResponse.json({ success: false, error: "Error interno" }, { status: 500 })
+        return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unexpected }, { status: 500 })
     }
 }

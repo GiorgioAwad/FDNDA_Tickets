@@ -109,6 +109,55 @@ export async function applyMembershipChange(
         await tx.ticket.update({ where: { id: ticketId }, data: ticketData })
     }
 
+    if (writes.orderItemSplit) {
+        const { source, target } = writes.orderItemSplit
+        // Guarda: el item sigue teniendo la cantidad que se planifico (+1 del
+        // alumno que sale). Si un hermano se separo entremedio, se aborta.
+        const updatedSource = await tx.orderItem.updateMany({
+            where: { id: orderItemId, quantity: source.quantity + 1 },
+            data: {
+                quantity: source.quantity,
+                subtotal: source.subtotal,
+                attendeeData: source.attendeeData as unknown as Prisma.InputJsonValue,
+            },
+        })
+        if (updatedSource.count !== 1) {
+            throw new MembershipChangeAbort(
+                "La compra de este alumno cambió mientras revisabas (otro alumno del mismo grupo ya fue movido). Recarga la página y vuelve a intentar."
+            )
+        }
+        if (target.mode === "MERGE") {
+            const merged = await tx.orderItem.updateMany({
+                where: { id: target.itemId, quantity: target.quantity - 1 },
+                data: {
+                    quantity: target.quantity,
+                    subtotal: target.subtotal,
+                    attendeeData: target.attendeeData as unknown as Prisma.InputJsonValue,
+                },
+            })
+            if (merged.count !== 1) {
+                throw new MembershipChangeAbort(
+                    "El grupo destino de esta compra cambió mientras revisabas. Recarga la página y vuelve a intentar."
+                )
+            }
+        } else {
+            const sourceItem = await tx.orderItem.findUniqueOrThrow({
+                where: { id: orderItemId },
+                select: { orderId: true },
+            })
+            await tx.orderItem.create({
+                data: {
+                    orderId: sourceItem.orderId,
+                    ticketTypeId: target.ticketTypeId,
+                    quantity: 1,
+                    unitPrice: target.unitPrice,
+                    subtotal: target.unitPrice,
+                    attendeeData: target.attendeeData as unknown as Prisma.InputJsonValue,
+                },
+            })
+        }
+    }
+
     const itemData: Prisma.OrderItemUpdateInput = {}
     if (writes.orderItem.ticketTypeId) {
         itemData.ticketType = { connect: { id: writes.orderItem.ticketTypeId } }
@@ -138,6 +187,11 @@ export async function applyMembershipChange(
     const updatedTicket = await tx.ticket.findUniqueOrThrow({ where: { id: ticketId }, select: { ticketTypeId: true } })
     try {
         await enforceMembershipSlotInventory(tx, updatedTicket.ticketTypeId)
+        // Compra familiar movida: el hermano sigue en el tipo origen, que
+        // tambien se revalida (su item cambio de forma).
+        if (writes.orderItemSplit && writes.soldDecrementTypeId && writes.soldDecrementTypeId !== updatedTicket.ticketTypeId) {
+            await enforceMembershipSlotInventory(tx, writes.soldDecrementTypeId)
+        }
     } catch (error) {
         // Sin esto la ruta respondía "Error interno" (500) ante una franja llena.
         if (error instanceof MembershipSlotCapacityExceededError) {

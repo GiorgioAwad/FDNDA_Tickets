@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ADMIN_MESSAGES } from "@/lib/admin-messages"
 import { Prisma } from "@prisma/client"
 import { getCurrentUser, hasRole } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
@@ -10,8 +11,8 @@ export const runtime = "nodejs"
 
 export async function POST(request: NextRequest, context: { params: Promise<{ ticketId: string }> }) {
     const user = await getCurrentUser()
-    if (!user) return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
-    if (!hasRole(user.role, "ADMIN")) return NextResponse.json({ success: false, error: "Solo administración puede forzar congelamientos." }, { status: 403 })
+    if (!user) return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unauthorized }, { status: 401 })
+    if (!hasRole(user.role, "ADMIN")) return NextResponse.json({ success: false, error: ADMIN_MESSAGES.adminOnly }, { status: 403 })
     const body = await request.json().catch(() => null)
     const reason = typeof body?.reason === "string" ? body.reason.trim() : ""
     if (reason.length < 5 || reason.length > 1000) {
@@ -56,6 +57,6 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ti
             return NextResponse.json({ success: false, error: "El congelamiento cambió. Actualiza la ficha y vuelve a intentarlo." }, { status: 409 })
         }
         console.error("Admin membership freeze error:", error)
-        return NextResponse.json({ success: false, error: "No se pudo guardar el congelamiento." }, { status: 500 })
+        return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unexpected }, { status: 500 })
     }
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ADMIN_MESSAGES } from "@/lib/admin-messages"
 import { UserRole } from "@prisma/client"
 
 import { getCurrentUser } from "@/lib/auth"
@@ -14,6 +15,7 @@ import {
     MembershipChangeAbort,
 } from "@/lib/membership-change-apply"
 import {
+    getChangeAttendees,
     isMembershipTicketType,
     NOT_A_MEMBERSHIP_ERROR,
     planMembershipChange,
@@ -34,8 +36,7 @@ import {
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
-const SNAPSHOT_MISSING =
-    "No se pudo identificar el item de la orden que corresponde a este carnet."
+const SNAPSHOT_MISSING = ADMIN_MESSAGES.orderItemAmbiguous
 
 export async function POST(
     request: NextRequest,
@@ -44,7 +45,7 @@ export async function POST(
     try {
         const user = await getCurrentUser()
         if (!user || user.role !== UserRole.ADMIN) {
-            return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
+            return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unauthorized }, { status: 401 })
         }
         const { ticketId } = await params
         const body = (await request.json()) as {
@@ -69,7 +70,7 @@ export async function POST(
         const targetTicketTypeId = body.targetTicketTypeId?.trim() ?? ""
         if (!targetTicketTypeId) {
             return NextResponse.json(
-                { success: false, error: "Indica el tipo de entrada destino." },
+                { success: false, error: "Elige a qué horario o sede quieres mover al alumno." },
                 { status: 400 }
             )
         }
@@ -77,7 +78,7 @@ export async function POST(
         const isPreview = body.preview === true
         if (!isPreview && reason.length < 5) {
             return NextResponse.json(
-                { success: false, error: "Indica el motivo del cambio (minimo 5 caracteres)." },
+                { success: false, error: ADMIN_MESSAGES.reasonRequired },
                 { status: 400 }
             )
         }
@@ -85,7 +86,7 @@ export async function POST(
             return NextResponse.json(
                 {
                     success: false,
-                    error: "El sobrecupo requiere un motivo detallado (minimo 10 caracteres).",
+                    error: "Para permitir sobrecupo escribe un motivo más detallado (mínimo 10 caracteres): quién lo autorizó y por qué.",
                 },
                 { status: 400 }
             )
@@ -99,11 +100,11 @@ export async function POST(
             }),
         ])
         if (!record) {
-            return NextResponse.json({ success: false, error: "Carnet no encontrado" }, { status: 404 })
+            return NextResponse.json({ success: false, error: ADMIN_MESSAGES.ticketNotFound }, { status: 404 })
         }
         if (!targetRecord) {
             return NextResponse.json(
-                { success: false, error: "Tipo de entrada destino no encontrado" },
+                { success: false, error: "El horario o sede destino ya no existe. Recarga la página." },
                 { status: 404 }
             )
         }
@@ -170,7 +171,7 @@ export async function POST(
             const expectedFingerprint = body.fingerprint ?? plan.fingerprint
             if (freshPlan.fingerprint !== expectedFingerprint) {
                 throw new MembershipChangeAbort(
-                    "El carnet cambio desde que abriste la pantalla. Recarga y vuelve a revisar antes de aplicar."
+                    ADMIN_MESSAGES.staleTicket
                 )
             }
 
@@ -180,12 +181,11 @@ export async function POST(
                     capacityByDate: freshSnapshot.sourceType.capacityByDate,
                 })
             ) {
-                const attendees = Array.isArray(freshSnapshot.orderItem.attendeeData)
-                    ? freshSnapshot.orderItem.attendeeData
-                    : []
+                // Compra familiar: solo se libera/reserva lo del alumno que se mueve.
+                const { attendees, quantity } = getChangeAttendees(freshSnapshot)
                 const sourceReservations = buildTicketDateReservationCounts({
                     attendees,
-                    quantity: freshSnapshot.orderItem.quantity,
+                    quantity,
                     validDays: freshSnapshot.sourceType.validDays,
                     eventStartDate: freshSnapshot.sourceType.eventStartDate,
                     eventEndDate: freshSnapshot.sourceType.eventEndDate,
@@ -195,7 +195,7 @@ export async function POST(
                 const targetSnapshot = toTicketTypeSnapshot(freshTarget)
                 const targetReservations = buildTicketDateReservationCounts({
                     attendees,
-                    quantity: freshSnapshot.orderItem.quantity,
+                    quantity,
                     validDays: targetSnapshot.validDays,
                     eventStartDate: targetSnapshot.eventStartDate,
                     eventEndDate: targetSnapshot.eventEndDate,
@@ -244,6 +244,9 @@ export async function POST(
             return NextResponse.json({ success: false, error: error.message }, { status: 409 })
         }
         console.error("Error al mover el carnet de tipo:", error)
-        return NextResponse.json({ success: false, error: "Error interno" }, { status: 500 })
+        return NextResponse.json(
+            { success: false, error: ADMIN_MESSAGES.unexpected },
+            { status: 500 }
+        )
     }
 }

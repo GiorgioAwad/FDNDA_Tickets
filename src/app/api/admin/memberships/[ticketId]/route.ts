@@ -19,6 +19,7 @@ import {
     isMembershipTicketType,
     NOT_A_MEMBERSHIP_ERROR,
     PROVIDERS_SIN_BOLETA,
+    locateTicketAttendee,
     resolveAttendeeMatricula,
 } from "@/lib/membership-transfer"
 import { prisma } from "@/lib/prisma"
@@ -135,9 +136,16 @@ export async function GET(
         )
 
         const snapshot = toChangeSnapshot(record)
+        // En una compra familiar, la entrada de ESTE alumno (no la del hermano).
+        const ownAttendeeIndex = snapshot
+            ? locateTicketAttendee(snapshot.orderItem.attendeeData, {
+                  attendeeName: record.attendeeName,
+                  attendeeDni: record.attendeeDni,
+              }).index
+            : null
         const orderAttendee =
-            snapshot && Array.isArray(snapshot.orderItem.attendeeData)
-                ? snapshot.orderItem.attendeeData[0]
+            snapshot && Array.isArray(snapshot.orderItem.attendeeData) && ownAttendeeIndex !== null
+                ? snapshot.orderItem.attendeeData[ownAttendeeIndex]
                 : null
         const attendeeRecord =
             orderAttendee && typeof orderAttendee === "object"
@@ -190,7 +198,8 @@ export async function GET(
         // cruza SU boleta.
         const attendee = resolveAttendeeMatricula(
             snapshot?.orderItem.attendeeData ?? null,
-            record.attendeeDni
+            record.attendeeDni,
+            record.attendeeName
         )
         const matricula = attendee.matricula
         const provider = record.order.provider.trim().toUpperCase()
@@ -219,7 +228,7 @@ export async function GET(
               : attendee.isFamilyPurchase && matricula === null
                 ? {
                       kind: "indeterminado" as const,
-                      label: `Compra familiar (${attendee.attendeeCount} asistentes en un mismo item) y el DNI del carnet no desambigua: la boleta existe pero no se puede ligar desde el panel. Se revisa y corrige por script.`,
+                      label: `Compra familiar (${attendee.attendeeCount} alumnos en un mismo grupo) y ni el DNI ni el nombre del carnet coinciden con uno solo. Corrige el nombre del asistente para que sea igual al de la compra y se ligará su boleta.`,
                   }
                 : { kind: "boleta" as const, invoiceNumber: issuedInvoice?.invoiceNumber ?? null }
 

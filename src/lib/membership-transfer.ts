@@ -76,12 +76,26 @@ export interface MembershipInvoiceSnapshot {
     invoiceNumber: string | null
 }
 
+/** Otro item de la misma orden: se usa para juntar al alumno que se separa de
+ *  una compra familiar con el item que ya tenga el tipo destino. */
+export interface MembershipOrderItemSnapshot {
+    id: string
+    ticketTypeId: string | null
+    quantity: number
+    unitPrice: number
+    attendeeData: unknown
+}
+
 export interface MembershipChangeSnapshot {
     ticket: {
         id: string
         status: string
         eventId: string
         ticketTypeId: string
+        /** Identidad del carnet: ubica a SU asistente dentro de un item que
+         *  agrupa a varios (compra familiar). Opcionales por compatibilidad. */
+        attendeeName?: string | null
+        attendeeDni?: string | null
         membershipSchedule: unknown
         /** Filas de MembershipMonthlySchedule: el horario que el alumno fijo
          *  para un mes concreto. Rige ese mes y los siguientes hasta el proximo
@@ -96,11 +110,16 @@ export interface MembershipChangeSnapshot {
         status: string
         provider: string
         invoices: MembershipInvoiceSnapshot[]
+        /** Todos los items de la orden (incluido el del carnet). */
+        items?: MembershipOrderItemSnapshot[]
     }
     orderItem: {
         id: string
         ticketTypeId: string
         quantity: number
+        /** Precio unitario cobrado. Hace falta para separar una compra familiar
+         *  sin descuadrar el total de la orden. */
+        unitPrice?: number
         attendeeData: unknown
     }
     sourceType: MembershipTicketTypeSnapshot
@@ -164,6 +183,8 @@ export interface MembershipChangeState {
     /** Que pasa con los horarios por mes del carnet. Solo cuando tiene alguno;
      *  la UI lo muestra tal cual y queda en el historial. */
     monthlyNote?: string
+    /** Compra familiar: que pasa con los hermanos del mismo item. */
+    familyNote?: string
 }
 
 export interface MembershipChangeWrites {
@@ -175,6 +196,19 @@ export interface MembershipChangeWrites {
     orderItem: {
         ticketTypeId?: string
         attendeeData?: unknown[]
+    }
+    /**
+     * Compra familiar (un item con varios alumnos) que cambia de tipo: el
+     * alumno del carnet sale de su item y pasa a uno propio, o se junta con el
+     * item de la misma orden que ya tenga el tipo destino. Nunca quedan dos
+     * items del mismo tipo en una orden (findMembershipOrderItem los exige
+     * unicos). Si viene, `orderItem` no se usa.
+     */
+    orderItemSplit?: {
+        source: { quantity: number; subtotal: number; attendeeData: unknown[] }
+        target:
+            | { mode: "MERGE"; itemId: string; quantity: number; subtotal: number; attendeeData: unknown[] }
+            | { mode: "CREATE"; ticketTypeId: string; unitPrice: number; attendeeData: unknown[] }
     }
     soldDecrementTypeId?: string
     soldIncrementTypeId?: string
@@ -203,6 +237,10 @@ export type MembershipChangePlan =
       }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
+
+function roundMoney(value: number): number {
+    return Math.round(value * 100) / 100
+}
 
 function asRecord(value: unknown): Record<string, unknown> {
     if (!value || typeof value !== "object" || Array.isArray(value)) return {}
@@ -285,7 +323,8 @@ export interface AttendeeMatriculaResolution {
  */
 export function resolveAttendeeMatricula(
     attendeeData: unknown,
-    attendeeDni: string | null
+    attendeeDni: string | null,
+    attendeeName?: string | null
 ): AttendeeMatriculaResolution {
     if (!Array.isArray(attendeeData) || attendeeData.length === 0) {
         return { matricula: null, attendeeCount: 0, isFamilyPurchase: false }
@@ -297,17 +336,101 @@ export function resolveAttendeeMatricula(
             isFamilyPurchase: false,
         }
     }
-    const dni = normalizeDoc(attendeeDni)
-    // Sin DNI en el carnet, o con dos asistentes que comparten el mismo, no hay
-    // forma de decidir cual de las boletas es la de este alumno.
-    const matches = dni
-        ? attendeeData.filter((entry) => normalizeDoc(asRecord(entry).dni) === dni)
-        : []
+    // Sin DNI ni nombre que desambiguen (o con dos asistentes que comparten
+    // ambos), no hay forma de decidir cual de las boletas es la de este alumno.
+    const { index } = locateTicketAttendee(attendeeData, { attendeeDni, attendeeName })
     return {
-        matricula: matches.length === 1 ? readMatricula(matches[0]) : null,
+        matricula: index === null ? null : readMatricula(attendeeData[index]),
         attendeeCount: attendeeData.length,
         isFamilyPurchase: true,
     }
+}
+
+function normalizePersonName(value: unknown): string {
+    if (typeof value !== "string") return ""
+    return value
+        .normalize("NFD")
+        .replace(/[̀-ͯ]/g, "")
+        .replace(/\s+/g, " ")
+        .trim()
+        .toUpperCase()
+}
+
+export interface TicketAttendeeLocation {
+    /** Posicion del asistente del carnet dentro de attendeeData, o null. */
+    index: number | null
+    /** Cuantos asistentes trae el item. */
+    count: number
+}
+
+/**
+ * Ubica, dentro del attendeeData de un item, la entrada del alumno de UN carnet.
+ * Con un solo asistente es esa. En una compra familiar (dos hermanos en el mismo
+ * plan = un item con quantity 2) se busca por DNI y, si el DNI no alcanza (el
+ * padre inscribio a los dos con su propio DNI, o el carnet no lo trae), por
+ * nombre. Solo se acepta una coincidencia UNICA: nunca se adivina.
+ */
+export function locateTicketAttendee(
+    attendeeData: unknown,
+    ticket: { attendeeName?: string | null; attendeeDni?: string | null }
+): TicketAttendeeLocation {
+    if (!Array.isArray(attendeeData) || attendeeData.length === 0) return { index: null, count: 0 }
+    if (attendeeData.length === 1) return { index: 0, count: 1 }
+    const entries = attendeeData.map((raw, index) => ({ index, entry: asRecord(raw) }))
+    const dni = normalizeDoc(ticket.attendeeDni)
+    const name = normalizePersonName(ticket.attendeeName)
+    const byDni = dni ? entries.filter(({ entry }) => normalizeDoc(entry.dni) === dni) : []
+    if (byDni.length === 1) return { index: byDni[0].index, count: attendeeData.length }
+    // Si varios comparten el DNI, el nombre decide entre ESOS; si nadie lo
+    // tiene, entre todos.
+    const pool = byDni.length > 1 ? byDni : entries
+    const byName = name ? pool.filter(({ entry }) => normalizePersonName(entry.name) === name) : []
+    if (byName.length === 1) return { index: byName[0].index, count: attendeeData.length }
+    return { index: null, count: attendeeData.length }
+}
+
+function describeAttendees(attendees: unknown[]): string {
+    return attendees
+        .map((raw) => {
+            const entry = asRecord(raw)
+            const name = typeof entry.name === "string" && entry.name.trim() ? entry.name.trim() : "(sin nombre)"
+            const dni = normalizeDoc(entry.dni)
+            return dni ? `${name} – DNI ${dni}` : name
+        })
+        .join("; ")
+}
+
+/** Alumno de este carnet dentro del item (para compras familiares, el ubicado). */
+function getTicketAttendee(snapshot: MembershipChangeSnapshot): { index: number; entry: Record<string, unknown> } | null {
+    const attendees = snapshot.orderItem.attendeeData
+    if (!Array.isArray(attendees)) return null
+    const { index } = locateTicketAttendee(attendees, snapshot.ticket)
+    if (index === null) return null
+    const raw = attendees[index]
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+    return { index, entry: raw as Record<string, unknown> }
+}
+
+/** Reemplaza la entrada del alumno del carnet y deja intactas las de sus hermanos. */
+function replaceTicketAttendee(
+    snapshot: MembershipChangeSnapshot,
+    next: Record<string, unknown>
+): unknown[] {
+    const attendees = snapshot.orderItem.attendeeData as unknown[]
+    const located = getTicketAttendee(snapshot)
+    return attendees.map((raw, index) => (index === located?.index ? next : raw))
+}
+
+/**
+ * Asistentes y cantidad que el cambio realmente mueve: en una compra familiar
+ * solo el alumno de este carnet, no todo el item. La ruta los usa para liberar y
+ * reservar inventario por fecha.
+ */
+export function getChangeAttendees(snapshot: MembershipChangeSnapshot): { attendees: unknown[]; quantity: number } {
+    const attendees = Array.isArray(snapshot.orderItem.attendeeData) ? snapshot.orderItem.attendeeData : []
+    if (snapshot.orderItem.quantity <= 1) return { attendees, quantity: snapshot.orderItem.quantity }
+    const located = getTicketAttendee(snapshot)
+    return located ? { attendees: [located.entry], quantity: 1 } : { attendees, quantity: snapshot.orderItem.quantity }
 }
 
 function normalizeSessions(value: unknown): string[] {
@@ -426,6 +549,10 @@ export function buildMembershipChangeFingerprint(
         o: snapshot.order.status,
         p: snapshot.order.provider,
         oi: snapshot.orderItem.ticketTypeId,
+        // Cantidad del item y posicion del alumno: si un hermano se separo
+        // entre la vista previa y el "Aplicar", el plan ya no es el mismo.
+        q: snapshot.orderItem.quantity,
+        ai: locateTicketAttendee(snapshot.orderItem.attendeeData, snapshot.ticket).index,
         sold: snapshot.sourceType.sold,
         i: intent
             ? {
@@ -439,6 +566,28 @@ export function buildMembershipChangeFingerprint(
     })
 }
 
+const TICKET_STATUS_LABELS: Record<string, string> = {
+    ACTIVE: "activo",
+    USED: "usado",
+    CANCELLED: "anulado",
+    EXPIRED: "vencido",
+    REFUNDED: "reembolsado",
+}
+const ORDER_STATUS_LABELS: Record<string, string> = {
+    PAID: "pagada",
+    PENDING: "pendiente de pago",
+    CANCELLED: "anulada",
+    FAILED: "fallida",
+    REFUNDED: "reembolsada",
+    EXPIRED: "vencida",
+}
+function describeTicketStatus(status: string): string {
+    return TICKET_STATUS_LABELS[status] ?? `en estado ${status}`
+}
+function describeOrderStatus(status: string): string {
+    return ORDER_STATUS_LABELS[status] ?? `en estado ${status}`
+}
+
 function commonBlockers(
     snapshot: MembershipChangeSnapshot,
     options: { requireMatricula?: boolean } = {}
@@ -447,41 +596,55 @@ function commonBlockers(
     if (snapshot.ticket.status !== "ACTIVE") {
         blockers.push({
             code: "TICKET_NOT_ACTIVE",
-            message: `El carnet esta ${snapshot.ticket.status}, no ACTIVE.`,
+            message: `Este carnet está ${describeTicketStatus(snapshot.ticket.status)}. Solo se pueden corregir carnets activos.`,
         })
     }
     if (snapshot.order.status !== "PAID") {
         blockers.push({
             code: "ORDER_NOT_PAID",
-            message: `La orden esta ${snapshot.order.status}, no PAID.`,
-        })
-    }
-    if (snapshot.orderItem.quantity !== 1) {
-        blockers.push({
-            code: "ORDER_ITEM_NOT_INDIVIDUAL",
-            message:
-                "La compra agrupa varias entradas en un mismo item. No se puede cambiar una sola sin separar primero la compra.",
+            message: `La compra de este carnet está ${describeOrderStatus(snapshot.order.status)}. Solo se corrigen carnets de compras pagadas.`,
         })
     }
     const attendees = snapshot.orderItem.attendeeData
-    const hasSingleAttendee = Array.isArray(attendees) && attendees.length === 1 &&
-        attendees[0] !== null && typeof attendees[0] === "object" && !Array.isArray(attendees[0])
-    if (!hasSingleAttendee) {
+    const list = Array.isArray(attendees) ? attendees : []
+    const allObjects = list.every(
+        (entry) => entry !== null && typeof entry === "object" && !Array.isArray(entry)
+    )
+    if (list.length === 0 || !allObjects) {
         blockers.push({
             code: "ATTENDEE_DATA_INVALID",
-            message: "El item de la orden debe contener exactamente una persona con datos validos.",
+            message:
+                "La compra no guardó los datos del alumno (nombre, DNI, matrícula), así que el sistema no sabe a quién corresponde este carnet. Escribe a soporte técnico con el código del carnet para que lo reparen.",
         })
+        return blockers
+    }
+    if (list.length !== snapshot.orderItem.quantity) {
+        blockers.push({
+            code: "ATTENDEE_DATA_INVALID",
+            message: `La compra dice ${snapshot.orderItem.quantity} entrada(s) pero tiene ${list.length} alumno(s) registrados. Los datos no cuadran; escribe a soporte técnico con el código del carnet.`,
+        })
+        return blockers
+    }
+    const located = getTicketAttendee(snapshot)
+    if (!located) {
+        const ticketDni = normalizeDoc(snapshot.ticket.attendeeDni)
+        const ticketName = snapshot.ticket.attendeeName?.trim() || "(sin nombre)"
+        blockers.push({
+            code: "ORDER_ITEM_NOT_INDIVIDUAL",
+            message: `Esta compra incluye ${list.length} alumnos (${describeAttendees(list)}) y no se pudo saber cuál es el de este carnet (${ticketName}${ticketDni ? ` – DNI ${ticketDni}` : ""}): ni el DNI ni el nombre coinciden con uno solo. Corrige primero el nombre del asistente del carnet para que sea igual al de la compra y vuelve a intentar.`,
+        })
+        return blockers
     }
     // Las ventas presenciales y cortesias no emiten boleta: no necesitan una
     // matricula para vincular el comprobante. La identidad individual se exige
     // igual, porque el plan reescribe el snapshot del asistente.
     const requiresMatricula = options.requireMatricula !== false &&
         !PROVIDERS_SIN_BOLETA.has(snapshot.order.provider.trim().toUpperCase())
-    if (hasSingleAttendee && requiresMatricula && getAttendeeMatricula(attendees) === null) {
+    if (requiresMatricula && readMatricula(located.entry) === null) {
         blockers.push({
             code: "ATTENDEE_DATA_INVALID",
             message:
-                "El item de la orden no trae exactamente una persona con matricula. Sin matricula no se puede ligar el carnet con su comprobante.",
+                "El alumno de este carnet no tiene matrícula ABIO en la compra, y sin matrícula no se puede ligar el carnet con su boleta. Revisa en Diagnóstico ABIO que la boleta se haya emitido; si no, escribe a soporte técnico.",
         })
     }
     return blockers
@@ -532,7 +695,7 @@ function planScheduleChange(
         blockers.push({
             code: "NO_SCHEDULE_PROFILE",
             message:
-                "Esta sede no tiene catalogo de horarios semanales. Si el horario es el tipo de entrada (VMT), usa el cambio de tipo.",
+                "En esta sede el horario no se elige aparte: cada horario es un tipo de entrada distinto (como en VMT). Usa la opción \"Cambiar de horario (tipo de entrada)\".",
         })
         return { ok: false, blockers }
     }
@@ -549,7 +712,7 @@ function planScheduleChange(
     if (blockers.length > 0) return { ok: false, blockers }
 
     const beforeSelection = getCurrentSelection(snapshot)
-    const attendee = asRecord((snapshot.orderItem.attendeeData as unknown[])[0])
+    const attendee = getTicketAttendee(snapshot)!.entry
     const monthly = planMonthlyScheduleChange(snapshot, result.selection)
 
     return {
@@ -578,8 +741,13 @@ function planScheduleChange(
             // Las dos escrituras van juntas: Ticket.membershipSchedule es lo que
             // valida el escaner, OrderItem.attendeeData es el snapshot del
             // checkout. Editar solo el segundo no cambia nada en la puerta.
+            // En una compra familiar solo cambia la entrada de ESTE alumno; la
+            // del hermano queda igual.
             orderItem: {
-                attendeeData: [{ ...attendee, membershipSchedule: result.selection }],
+                attendeeData: replaceTicketAttendee(snapshot, {
+                    ...attendee,
+                    membershipSchedule: result.selection,
+                }),
             },
             ...(monthly.writes ? { monthlySchedules: monthly.writes } : {}),
         },
@@ -607,14 +775,15 @@ function invoiceBlockers(snapshot: MembershipChangeSnapshot): MembershipChangeBl
             {
                 code: "ORDER_PROVIDER_MOCK",
                 message:
-                    "La orden es de pagos simulados (MOCK) en produccion. Esa entrada se anula, no se le reasigna sede.",
+                    "Esta compra se hizo con pagos de prueba (no se cobró de verdad). Ese carnet se anula; no se le cambia sede ni horario.",
             },
         ]
     }
     // Venta presencial o cortesia: no se emite boleta. No se consulta nada.
     if (PROVIDERS_SIN_BOLETA.has(provider)) return []
 
-    const matricula = getAttendeeMatricula(snapshot.orderItem.attendeeData)
+    const located = getTicketAttendee(snapshot)
+    const matricula = located ? readMatricula(located.entry) : null
     if (matricula === null) return [] // ya lo reporta ATTENDEE_DATA_INVALID
 
     const issued = snapshot.order.invoices.some(
@@ -627,7 +796,7 @@ function invoiceBlockers(snapshot: MembershipChangeSnapshot): MembershipChangeBl
     return [
         {
             code: "INVOICE_MISSING",
-            message: `No se encontro boleta emitida para la matricula ${matricula}. Una orden pagada sin boleta significa que la emision ABIO fallo o la matricula no cuadra: eso se arregla antes de mover la sede.`,
+            message: `No hay boleta emitida para la matrícula ${matricula} de este alumno. Antes de moverlo hay que emitir o corregir su boleta: revísalo en Diagnóstico ABIO o escribe a soporte técnico.`,
         },
     ]
 }
@@ -653,14 +822,14 @@ function equivalenceBlockers(
     const crossSite = source.eventId !== target.eventId
     const diffs: string[] = []
     if (!crossSite && source.price !== target.price) {
-        diffs.push(`precio (${source.price} vs ${target.price})`)
+        diffs.push(`precio (S/ ${source.price} vs S/ ${target.price})`)
     }
     if (source.monthlyClassLimit !== target.monthlyClassLimit) {
         diffs.push(`clases al mes (${source.monthlyClassLimit} vs ${target.monthlyClassLimit})`)
     }
     if (source.membershipDurationMonths !== target.membershipDurationMonths) {
         diffs.push(
-            `duracion (${source.membershipDurationMonths} vs ${target.membershipDurationMonths})`
+            `duración (${source.membershipDurationMonths} vs ${target.membershipDurationMonths} meses)`
         )
     }
     if (source.isPackage !== target.isPackage) diffs.push("modalidad de paquete")
@@ -686,7 +855,7 @@ function equivalenceBlockers(
     return [
         {
             code: "TARGET_NOT_EQUIVALENT",
-            message: `El tipo destino no es equivalente al origen en: ${diffs.join(", ")}. La orden y la boleta no se tocan, asi que el destino tiene que valer exactamente lo mismo.`,
+            message: `El destino no es el mismo producto que compró el alumno; cambia: ${diffs.join(", ")}. Como la compra y la boleta no se modifican, solo se puede mover a un plan igual. Si el alumno quiere otro plan, es una venta nueva.`,
         },
     ]
 }
@@ -722,14 +891,14 @@ function planTransfer(
     if (snapshot.ticket.eventId !== sourceType.eventId) {
         blockers.push({
             code: "TICKET_EVENT_DRIFT",
-            message: `El carnet apunta al evento ${snapshot.ticket.eventId} pero su tipo de entrada pertenece al evento ${sourceType.eventId}. Con esa inconsistencia el cambio no procede: requiere revision manual antes de mover nada.`,
+            message: "Los datos de este carnet están inconsistentes (el carnet y su tipo de entrada apuntan a eventos distintos). No se puede mover hasta repararlo: escribe a soporte técnico con el código del carnet.",
         })
     }
 
     if (targetType.id === sourceType.id) {
         blockers.push({
             code: "TARGET_SAME_AS_SOURCE",
-            message: "El tipo destino es el mismo que el actual.",
+            message: "El destino elegido es el mismo que tiene el carnet ahora. Elige otro horario o sede.",
         })
         return { ok: false, blockers }
     }
@@ -737,7 +906,7 @@ function planTransfer(
     if (genericSameEvent && targetType.eventId !== snapshot.ticket.eventId) {
         blockers.push({
             code: "TARGET_OTHER_EVENT",
-            message: "Desde este panel solo se puede cambiar a otra alternativa del mismo evento.",
+            message: "Desde esta opción solo se puede cambiar a otra entrada del mismo evento. Para cambiar de sede usa \"Cambiar de sede\".",
         })
     }
 
@@ -757,12 +926,12 @@ function planTransfer(
         blockers.push({
             code: "TARGET_WOULD_INVOICE",
             message:
-                "El tipo actual no emite boleta y el destino si: si la orden se re-procesa se generaria una boleta nueva. Un cambio de sede u horario no debe emitir boleta; elige un destino sin boleta o corrigelo por script.",
+                "El destino emite boleta ABIO y el plan actual no. Si la compra se volviera a procesar se emitiría una boleta nueva, y un cambio de sede u horario nunca debe emitir boleta. Elige un destino que tampoco emita boleta, o pide a soporte técnico que lo mueva.",
         })
     }
 
     if (!targetType.isActive) {
-        blockers.push({ code: "TARGET_INACTIVE", message: "El tipo destino esta desactivado." })
+        blockers.push({ code: "TARGET_INACTIVE", message: `El destino \"${targetType.name}\" está desactivado. Actívalo en el evento o elige otro.` })
     }
     if (
         !targetUsesDateCapacity &&
@@ -772,7 +941,7 @@ function planTransfer(
     ) {
         blockers.push({
             code: "TARGET_FULL",
-            message: `El tipo destino no tiene cupo: ${targetType.sold} vendidos de ${targetType.capacity}.`,
+            message: `El destino \"${targetType.name}\" está lleno (${targetType.sold} de ${targetType.capacity} cupos). Elige otro, amplía el cupo en el evento o marca \"Permitir sobrecupo\" con un motivo.`,
         })
     }
 
@@ -797,7 +966,7 @@ function planTransfer(
                 if (!inventory || !inventory.isEnabled) {
                     blockers.push({
                         code: "TARGET_FULL",
-                        message: `El destino no tiene inventario habilitado para el ${dateKey}.`,
+                        message: `El destino no tiene cupos abiertos el ${dateKey}. Ábrelos en el evento (cupos por día) o elige otra fecha.`,
                     })
                     continue
                 }
@@ -810,7 +979,7 @@ function planTransfer(
                     } else {
                         blockers.push({
                             code: "TARGET_FULL",
-                            message: `El destino no tiene cupo el ${dateKey}: ${inventory.sold} ocupados de ${inventory.capacity}.`,
+                            message: `El destino está lleno el ${dateKey} (${inventory.sold} de ${inventory.capacity}). Elige otra fecha o marca \"Permitir sobrecupo\" con un motivo.`,
                         })
                     }
                 }
@@ -825,7 +994,7 @@ function planTransfer(
     if (sourceType.sold < 1) {
         blockers.push({
             code: "SOURCE_SOLD_EMPTY",
-            message: "El contador de vendidos del tipo origen ya esta en cero; descontar lo dejaria negativo.",
+            message: "El contador de vendidos del plan actual ya está en cero, así que no se puede descontar este carnet. Escribe a soporte técnico para que revisen el conteo.",
         })
     }
 
@@ -862,11 +1031,35 @@ function planTransfer(
                 code: scheduleInput ? "SCHEDULE_INVALID" : "SCHEDULE_REQUIRED",
                 message: scheduleInput
                     ? result.error
-                    : `El horario actual no existe en el catalogo de la sede destino (${result.error}). Elige uno nuevo para completar el cambio.`,
+                    : `El horario actual del alumno no existe en la sede destino (${result.error}). Elige un horario nuevo abajo para completar el cambio.`,
             })
         } else {
             afterSelection = result.selection
         }
+    }
+
+    // Compra familiar: el alumno sale de su item. Si la orden ya tiene un item
+    // del tipo destino (el hermano ya esta ahi) se junta con el; si no, se le
+    // crea uno propio. Nunca quedan dos items del mismo tipo en la orden.
+    const isFamilyItem = snapshot.orderItem.quantity > 1
+    const unitPrice = snapshot.orderItem.unitPrice ?? null
+    const mergeItem = isFamilyItem
+        ? (snapshot.order.items ?? []).find(
+              (item) => item.id !== snapshot.orderItem.id && item.ticketTypeId === targetType.id
+          ) ?? null
+        : null
+    if (isFamilyItem && unitPrice === null) {
+        blockers.push({
+            code: "ORDER_ITEM_NOT_INDIVIDUAL",
+            message:
+                "Esta compra incluye a varios alumnos y no se pudo leer el precio pagado para separarlos. Recarga la página; si sigue igual, escribe a soporte técnico.",
+        })
+    }
+    if (mergeItem && unitPrice !== null && mergeItem.unitPrice !== unitPrice) {
+        blockers.push({
+            code: "TARGET_NOT_EQUIVALENT",
+            message: `En esta misma compra ya hay otro alumno en \"${targetType.name}\", pero pagado a otro precio (S/ ${mergeItem.unitPrice} vs S/ ${unitPrice}). No se pueden juntar en el mismo grupo; escribe a soporte técnico.`,
+        })
     }
 
     if (blockers.length > 0) return { ok: false, blockers }
@@ -889,25 +1082,60 @@ function planTransfer(
     // que borrar los meses no reviva un horario de checkout viejo.
     const monthlyIndexes = snapshot.ticket.monthlySchedules.map((row) => row.monthIndex)
     const newBase = afterSelection ?? (monthlyIndexes.length > 0 ? beforeSelection : null)
+    // Entrada del alumno de este carnet tal como queda en el destino.
+    let movedAttendee: Record<string, unknown> = { ...getTicketAttendee(snapshot)!.entry }
+    let attendeeChanged = false
     if (newBase) {
         writes.ticket.membershipSchedule = newBase
-        const attendee = asRecord((snapshot.orderItem.attendeeData as unknown[])[0])
-        writes.orderItem.attendeeData = [{ ...attendee, membershipSchedule: newBase }]
+        movedAttendee = { ...movedAttendee, membershipSchedule: newBase }
+        attendeeChanged = true
     }
     if (monthlyIndexes.length > 0) writes.monthlySchedules = { deleteFromIndex: 0 }
-    if (
-        genericSameEvent &&
-        targetType.eventCategory === "PISCINA_LIBRE" &&
-        Array.isArray(snapshot.orderItem.attendeeData)
-    ) {
-        const attendee = asRecord(snapshot.orderItem.attendeeData[0])
+    if (genericSameEvent && targetType.eventCategory === "PISCINA_LIBRE") {
         const shift = getTargetPoolShiftLabel(targetType)
-        writes.orderItem.attendeeData = [{
-            ...attendee,
-            scheduleSelections: normalizeScheduleSelections(attendee.scheduleSelections).map(
+        movedAttendee = {
+            ...movedAttendee,
+            scheduleSelections: normalizeScheduleSelections(movedAttendee.scheduleSelections).map(
                 (selection) => ({ ...selection, shift })
             ),
-        }]
+        }
+        attendeeChanged = true
+    }
+
+    let familyNote: string | undefined
+    if (isFamilyItem && unitPrice !== null) {
+        const attendees = snapshot.orderItem.attendeeData as unknown[]
+        const ownIndex = getTicketAttendee(snapshot)!.index
+        const remaining = attendees.filter((_, index) => index !== ownIndex)
+        const remainingQuantity = snapshot.orderItem.quantity - 1
+        writes.orderItem = {}
+        writes.orderItemSplit = {
+            source: {
+                quantity: remainingQuantity,
+                subtotal: roundMoney(unitPrice * remainingQuantity),
+                attendeeData: remaining,
+            },
+            target: mergeItem
+                ? {
+                      mode: "MERGE",
+                      itemId: mergeItem.id,
+                      quantity: mergeItem.quantity + 1,
+                      subtotal: roundMoney(unitPrice * (mergeItem.quantity + 1)),
+                      attendeeData: [
+                          ...(Array.isArray(mergeItem.attendeeData) ? mergeItem.attendeeData : []),
+                          movedAttendee,
+                      ],
+                  }
+                : {
+                      mode: "CREATE",
+                      ticketTypeId: targetType.id,
+                      unitPrice,
+                      attendeeData: [movedAttendee],
+                  },
+        }
+        familyNote = `Esta compra incluía a ${attendees.length} alumnos en el mismo grupo. Solo se mueve a este alumno; ${remaining.length === 1 ? "el otro se queda" : `los otros ${remaining.length} se quedan`} como estaba${remaining.length === 1 ? "" : "n"}. El total pagado y la boleta no cambian.`
+    } else if (attendeeChanged) {
+        writes.orderItem.attendeeData = [movedAttendee]
     }
 
     return {
@@ -934,9 +1162,10 @@ function planTransfer(
                 targetType.sold + 1
             ),
             capacityOverride: overCapacityOverride,
+            ...(familyNote ? { familyNote } : {}),
             ...(monthlyIndexes.length > 0
                 ? {
-                      monthlyNote: `Se descartan los horarios por mes del carnet (meses ${formatMonthList(monthlyIndexes)}); el horario resultante rige toda la membresia.`,
+                      monthlyNote: `Se descartan los horarios por mes del carnet (meses ${formatMonthList(monthlyIndexes)}); el horario resultante rige toda la membresía.`,
                   }
                 : {}),
         },

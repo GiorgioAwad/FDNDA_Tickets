@@ -209,6 +209,8 @@ export function toChangeSnapshot(
             status: record.status,
             eventId: record.eventId,
             ticketTypeId: record.ticketTypeId,
+            attendeeName: record.attendeeName ?? null,
+            attendeeDni: record.attendeeDni ?? null,
             membershipSchedule: record.membershipSchedule,
             monthlySchedules: record.monthlySchedules,
             currentMonthIndex: getCurrentMembershipMonthIndex(record, today),
@@ -223,6 +225,13 @@ export function toChangeSnapshot(
                 servilexGroupKey: invoice.servilexGroupKey,
                 invoiceNumber: invoice.invoiceNumber,
             })),
+            items: record.order.orderItems.map((item) => ({
+                id: item.id,
+                ticketTypeId: item.ticketTypeId,
+                quantity: item.quantity,
+                unitPrice: Number(item.unitPrice),
+                attendeeData: item.attendeeData,
+            })),
         },
         orderItem: {
             id: orderItem.id,
@@ -232,6 +241,7 @@ export function toChangeSnapshot(
             // estrecha el tipo para MembershipChangeSnapshot.
             ticketTypeId: orderItem.ticketTypeId ?? record.ticketTypeId,
             quantity: orderItem.quantity,
+            unitPrice: Number(orderItem.unitPrice),
             attendeeData: orderItem.attendeeData,
         },
         sourceType: toTicketTypeSnapshot(record.ticketType),

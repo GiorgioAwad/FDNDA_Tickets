@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
+import { ADMIN_MESSAGES } from "@/lib/admin-messages"
 import { UserRole } from "@prisma/client"
 
 import { getCurrentUser } from "@/lib/auth"
@@ -23,8 +24,7 @@ import { assertMembershipSlotCapacityForScheduleChange } from "@/lib/membership-
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
 
-const SNAPSHOT_MISSING =
-    "No se pudo identificar el item de la orden que corresponde a este carnet."
+const SNAPSHOT_MISSING = ADMIN_MESSAGES.orderItemAmbiguous
 
 export async function POST(
     request: NextRequest,
@@ -33,7 +33,7 @@ export async function POST(
     try {
         const user = await getCurrentUser()
         if (!user || user.role !== UserRole.ADMIN) {
-            return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
+            return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unauthorized }, { status: 401 })
         }
         const { ticketId } = await params
         const body = (await request.json()) as {
@@ -56,7 +56,7 @@ export async function POST(
         const isPreview = body.preview === true
         if (!isPreview && reason.length < 5) {
             return NextResponse.json(
-                { success: false, error: "Indica el motivo del cambio (minimo 5 caracteres)." },
+                { success: false, error: ADMIN_MESSAGES.reasonRequired },
                 { status: 400 }
             )
         }
@@ -66,7 +66,7 @@ export async function POST(
             include: membershipChangeInclude,
         })
         if (!record) {
-            return NextResponse.json({ success: false, error: "Carnet no encontrado" }, { status: 404 })
+            return NextResponse.json({ success: false, error: ADMIN_MESSAGES.ticketNotFound }, { status: 404 })
         }
         // Mismo criterio que la ficha: esta ruta escribe, asi que tiene que
         // exigir lo mismo que el GET. `NO_SCHEDULE_PROFILE` no cubre el hueco —
@@ -141,7 +141,7 @@ export async function POST(
             const expectedFingerprint = body.fingerprint ?? plan.fingerprint
             if (freshPlan.fingerprint !== expectedFingerprint) {
                 throw new MembershipChangeAbort(
-                    "El carnet cambio desde que abriste la pantalla. Recarga y vuelve a revisar antes de aplicar."
+                    ADMIN_MESSAGES.staleTicket
                 )
             }
 
@@ -166,6 +166,6 @@ export async function POST(
             return NextResponse.json({ success: false, error: error.message }, { status: 409 })
         }
         console.error("Error al cambiar el horario de la membresia:", error)
-        return NextResponse.json({ success: false, error: "Error interno" }, { status: 500 })
+        return NextResponse.json({ success: false, error: ADMIN_MESSAGES.unexpected }, { status: 500 })
     }
 }

@@ -4,6 +4,8 @@ import {
     planMembershipChange,
     buildMembershipChangeFingerprint,
     getAttendeeMatricula,
+    getChangeAttendees,
+    locateTicketAttendee,
     isMembershipTicketType,
     resolveAttendeeMatricula,
     type MembershipChangeSnapshot,
@@ -1137,4 +1139,137 @@ test("piscina usa el cupo diario aunque el contador global supere la capacidad b
     if (!plan.ok) return
     assert.equal(plan.writes.soldIncrementUsesDateCapacity, true)
     assert.equal(plan.overCapacityOverride, false)
+})
+
+// ── Compra familiar (un item con varios alumnos) ──────────────────────────────
+
+const HERMANO_A = { matricula: "2299469", name: "Mathias Omar Vera Irene", dni: "70000001" }
+const HERMANO_B = { matricula: "2299470", name: "Mateo Alonso Vera Irene", dni: "70000002" }
+
+function familySnapshot(overrides: { attendeeDni?: string | null; attendeeName?: string | null } = {}): MembershipChangeSnapshot {
+    const base = baseSnapshot()
+    return {
+        ...base,
+        ticket: {
+            ...base.ticket,
+            attendeeName: "Mateo Alonso Vera Irene",
+            attendeeDni: "70000002",
+            ...overrides,
+        },
+        order: {
+            ...base.order,
+            invoices: [
+                { id: "inv-a", status: "ISSUED", servilexGroupKey: "AC:03:matricula:2299469", invoiceNumber: "B001-1" },
+                { id: "inv-b", status: "ISSUED", servilexGroupKey: "AC:03:matricula:2299470", invoiceNumber: "B001-2" },
+            ],
+            items: [
+                { id: "oi-1", ticketTypeId: "tt-videna-bronce", quantity: 2, unitPrice: 1090, attendeeData: [HERMANO_A, HERMANO_B] },
+            ],
+        },
+        orderItem: {
+            id: "oi-1",
+            ticketTypeId: "tt-videna-bronce",
+            quantity: 2,
+            unitPrice: 1090,
+            attendeeData: [HERMANO_A, HERMANO_B],
+        },
+    }
+}
+
+const BRONCE_LMV_5PM: MembershipScheduleInput = {
+    category: "NINOS",
+    frequency: "LMV",
+    hours: { main: "17:00-18:00" },
+}
+
+test("locateTicketAttendee ubica al hermano por DNI y, si no alcanza, por nombre", () => {
+    assert.equal(locateTicketAttendee([HERMANO_A, HERMANO_B], { attendeeDni: "70000002" }).index, 1)
+    // Mismo DNI (el del padre) en los dos: decide el nombre, sin tildes ni mayusculas.
+    const sameDni = [{ ...HERMANO_A, dni: "40000000" }, { ...HERMANO_B, dni: "40000000" }]
+    assert.equal(
+        locateTicketAttendee(sameDni, { attendeeDni: "40000000", attendeeName: "mateo alonso VERA IRENE" }).index,
+        1
+    )
+    assert.equal(locateTicketAttendee(sameDni, { attendeeDni: "40000000" }).index, null)
+})
+
+test("compra familiar: el cambio de horario solo toca al alumno del carnet", () => {
+    const plan = planMembershipChange(familySnapshot(), { kind: "SCHEDULE", scheduleInput: BRONCE_LMV_5PM })
+    assert.equal(plan.ok, true, plan.ok ? "" : plan.blockers.map((b) => b.message).join(" | "))
+    if (!plan.ok) return
+    const data = plan.writes.orderItem.attendeeData as Array<Record<string, unknown>>
+    assert.equal(data.length, 2)
+    assert.deepEqual(data[0], HERMANO_A)
+    assert.equal(data[1].name, HERMANO_B.name)
+    assert.ok(data[1].membershipSchedule)
+    assert.equal(plan.writes.orderItemSplit, undefined)
+})
+
+test("compra familiar: el cambio de sede separa al alumno en un item propio", () => {
+    const snapshot = familySnapshot()
+    const target = { ...VIDENA_BRONCE_TYPE, id: "tt-cdm-bronce", eventId: "ev-cdm", sucursalCode: "01", price: 1190 }
+    const plan = planMembershipChange(snapshot, { kind: "TRANSFER", targetType: target, scheduleInput: BRONCE_LMV_5PM })
+    assert.equal(plan.ok, true, plan.ok ? "" : plan.blockers.map((b) => b.message).join(" | "))
+    if (!plan.ok) return
+    assert.equal(plan.writes.orderItem.ticketTypeId, undefined)
+    const split = plan.writes.orderItemSplit!
+    assert.deepEqual(split.source, { quantity: 1, subtotal: 1090, attendeeData: [HERMANO_A] })
+    assert.equal(split.target.mode, "CREATE")
+    if (split.target.mode !== "CREATE") return
+    // Conserva el precio pagado, no el del destino: el total de la orden no cambia.
+    assert.equal(split.target.unitPrice, 1090)
+    assert.equal(split.target.ticketTypeId, "tt-cdm-bronce")
+    assert.equal((split.target.attendeeData[0] as Record<string, unknown>).matricula, "2299470")
+    assert.ok(plan.after.familyNote?.includes("Solo se mueve a este alumno"))
+})
+
+test("compra familiar: si el hermano ya esta en el destino, se juntan en un item", () => {
+    const snapshot = familySnapshot()
+    const target = { ...VIDENA_BRONCE_TYPE, id: "tt-cdm-bronce", eventId: "ev-cdm", sucursalCode: "01" }
+    snapshot.order.items = [
+        ...snapshot.order.items!,
+        { id: "oi-9", ticketTypeId: "tt-cdm-bronce", quantity: 1, unitPrice: 1090, attendeeData: [{ name: "Primo", matricula: "1" }] },
+    ]
+    const plan = planMembershipChange(snapshot, { kind: "TRANSFER", targetType: target, scheduleInput: BRONCE_LMV_5PM })
+    assert.equal(plan.ok, true, plan.ok ? "" : plan.blockers.map((b) => b.message).join(" | "))
+    if (!plan.ok) return
+    const split = plan.writes.orderItemSplit!
+    assert.equal(split.target.mode, "MERGE")
+    if (split.target.mode !== "MERGE") return
+    assert.equal(split.target.itemId, "oi-9")
+    assert.equal(split.target.quantity, 2)
+    assert.equal(split.target.subtotal, 2180)
+    assert.equal(split.target.attendeeData.length, 2)
+})
+
+test("compra familiar: no junta items pagados a precios distintos", () => {
+    const snapshot = familySnapshot()
+    const target = { ...VIDENA_BRONCE_TYPE, id: "tt-cdm-bronce", eventId: "ev-cdm", sucursalCode: "01" }
+    snapshot.order.items = [
+        ...snapshot.order.items!,
+        { id: "oi-9", ticketTypeId: "tt-cdm-bronce", quantity: 1, unitPrice: 990, attendeeData: [{ name: "Primo" }] },
+    ]
+    const plan = planMembershipChange(snapshot, { kind: "TRANSFER", targetType: target, scheduleInput: BRONCE_LMV_5PM })
+    assert.equal(plan.ok, false)
+    if (plan.ok) return
+    assert.ok(plan.blockers.some((b) => b.code === "TARGET_NOT_EQUIVALENT" && b.message.includes("otro precio")))
+})
+
+test("compra familiar ambigua: el mensaje nombra a los alumnos y dice que hacer", () => {
+    const plan = planMembershipChange(familySnapshot({ attendeeDni: null, attendeeName: "Otro Nombre" }), {
+        kind: "SCHEDULE",
+        scheduleInput: BRONCE_LMV_5PM,
+    })
+    assert.equal(plan.ok, false)
+    if (plan.ok) return
+    const blocker = plan.blockers.find((b) => b.code === "ORDER_ITEM_NOT_INDIVIDUAL")
+    assert.ok(blocker)
+    assert.ok(blocker!.message.includes("Mathias Omar Vera Irene"))
+    assert.ok(blocker!.message.includes("Corrige primero el nombre"))
+})
+
+test("getChangeAttendees solo devuelve al alumno que se mueve", () => {
+    const result = getChangeAttendees(familySnapshot())
+    assert.equal(result.quantity, 1)
+    assert.deepEqual(result.attendees, [HERMANO_B])
 })
