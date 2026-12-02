@@ -154,17 +154,17 @@ function PlanSlotCapacityCard({
                     Cupos por horario · {plan.name}
                 </CardTitle>
                 <p className="text-sm text-slate-500">
-                    Vendidos por franja y cupo editable. Los pendientes son compras en proceso de pago: retienen la
-                    franja hasta que se pagan o vencen. Los totales están en alumnos y el cupo total del plan se ajusta a
-                    ellos (un niño de Mar-Jue-Sáb ocupa una franja de Mar/Jue y otra de sábado).
+                    El resumen cuenta alumnos. Para inscribirse, cada alumno necesita un lugar en todos los grupos de
+                    su frecuencia. Si el sábado está lleno, los espacios libres del martes y jueves quedan visibles en
+                    la tabla. Las compras pendientes reservan su lugar hasta que se pagan o vencen.
                 </p>
             </CardHeader>
             <CardContent className="space-y-4">
                 <div className="grid overflow-hidden rounded-2xl bg-slate-950 text-white sm:grid-cols-4">
-                    <Stat label="Cupo total" value={totals.capacity} />
+                    <Stat label="Cupo total de alumnos" value={totals.capacity} />
                     <Stat label="Pagados" value={totals.paid} />
                     <Stat label="Pendientes de pago" value={totals.pending} tone="amber" />
-                    <Stat label="Libres" value={totals.available} tone="emerald" />
+                    <Stat label="Inscripciones disponibles" value={totals.available} tone="emerald" />
                 </div>
 
                 {plan.invalidPaid + plan.invalidPending > 0 ? (
@@ -184,7 +184,7 @@ function PlanSlotCapacityCard({
                                 <th className="px-4 py-3 text-right font-semibold">Pagados</th>
                                 <th className="px-4 py-3 text-right font-semibold">Pendientes</th>
                                 <th className="px-4 py-3 text-right font-semibold">Cupo</th>
-                                <th className="px-4 py-3 text-right font-semibold">Libres</th>
+                                <th className="px-4 py-3 text-right font-semibold">Libres por franja</th>
                             </tr>
                         </thead>
                         <tbody>

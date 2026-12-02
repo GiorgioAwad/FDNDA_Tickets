@@ -94,6 +94,19 @@ const SECTIONS: Section[] = [
                 steps: ["Elige “Continuar uno ya creado” → el evento → paso 4 → “Cambiar precios”.", "Se actualizan también los textos “Pago único de S/ …” y la descripción."],
             },
             {
+                title: "Quitar la última semana de clases de una preventa de verano",
+                where: { label: "Nueva temporada", href: "/admin/temporadas" },
+                steps: [
+                    "Elige “Continuar uno ya creado”, selecciona la preventa de la sede y pulsa “Ir a Revisar y publicar”.",
+                    "En “Cierre de clases de verano”, elige el último día de vigencia. Para retirar del 22 al 28 de febrero de 2027, selecciona el 21 de febrero.",
+                    "Escribe el motivo y pulsa “Guardar cierre de verano”. Repite el ajuste en cada preventa que comparta ese calendario.",
+                ],
+                notes: [
+                    "El carnet y el escáner aplican el nuevo calendario a las compras ya hechas y a las próximas. Si configuras una fecha, el checkout omite la frase de vigencia a fin de mes.",
+                    "Para volver al calendario habitual, borra la fecha y guarda con el motivo.",
+                ],
+            },
+            {
                 title: "Publicar u ocultar un evento",
                 where: { label: "Nueva temporada", href: "/admin/temporadas" },
                 steps: ["“Continuar uno ya creado” → el evento → paso 4 → “Publicar” u “Ocultar de la web”. El cambio se ve al instante en la web."],
@@ -107,12 +120,13 @@ const SECTIONS: Section[] = [
                     "“Revisar impacto”: si algún alumno quedaría con un horario que ya no existe, el sistema te dice a quién mover primero.",
                     "Escribe el motivo y guarda. Rige al instante en la web, el checkout y el escáner.",
                 ],
-                notes: ["Planes de verano: el código debe empezar con VERANO_ (vencen a fin de febrero automáticamente)."],
+                notes: ["Los códigos de los planes de verano empiezan con VERANO_. Puedes acortar su vigencia en el cierre de la preventa."],
             },
             {
                 title: "Cupos por franja de los planes de verano",
                 where: { label: "Membresías → Cupos por horario", href: "/admin/membresias/cupos" },
-                steps: ["Elige el evento y edita el cupo de cada franja. No deja bajar de lo ya reservado."],
+                steps: ["Elige el evento y edita el cupo de cada franja. El mínimo es la cantidad ya reservada."],
+                notes: ["“Inscripciones disponibles” cuenta alumnos que pueden reservar todos los grupos de su frecuencia. Si el sábado está lleno, los espacios de martes y jueves siguen visibles como libres por franja."],
             },
         ],
     },

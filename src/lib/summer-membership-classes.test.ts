@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { SUMMER_2027_2X_SCHEDULE_KEY, SUMMER_2027_3X_SCHEDULE_KEY } from "@/lib/membership-config"
 import {
     buildMembershipMonthlySummary,
+    getMembershipAccessStatus,
     getMembershipClassesByMonth,
     getMembershipMonthlyClassLimit,
     isPackageLimitReached,
@@ -50,6 +51,39 @@ test("el cupo del mes (carnet y escáner) usa las clases reales; antes del inici
     assert.deepEqual(buildMembershipMonthlySummary(full, "2027-01-29"), { total: 9, used: 9, remaining: 0 })
     assert.equal(isPackageLimitReached(full, "2027-01-29"), true)
     assert.deepEqual(buildMembershipMonthlySummary(full, "2027-02-01"), { total: 12, used: 0, remaining: 12 })
+})
+
+test("el cierre de verano configurado por evento deja 9 clases (3x) o 6 (2x) en febrero de VIDENA", () => {
+    const videna = (weekdays: number[], key: string, limit: number) => {
+        const t = ticket("2027-01-04", weekdays, key, limit)
+        return { ...t, event: { ...t.event, summerMembershipLastDay: new Date("2027-02-21T00:00:00Z") } }
+    }
+
+    for (const weekdays of [LMV, MJS]) {
+        const t = videna(weekdays, SUMMER_2027_3X_SCHEDULE_KEY, 12)
+        assert.deepEqual(getMembershipClassesByMonth(t), [
+            { month: "2027-01", classes: 12 },
+            { month: "2027-02", classes: 9 },
+        ])
+        assert.equal(getMembershipMonthlyClassLimit(t, "2027-02-19"), 9)
+        assert.equal(getMembershipAccessStatus(t, "2027-02-21").status, "OK")
+        assert.equal(getMembershipAccessStatus(t, "2027-02-22").status, "EXPIRED")
+    }
+
+    const twice = videna(MJ, SUMMER_2027_2X_SCHEDULE_KEY, 8)
+    assert.deepEqual(getMembershipClassesByMonth(twice), [
+        { month: "2027-01", classes: 8 },
+        { month: "2027-02", classes: 6 },
+    ])
+    assert.equal(getMembershipMonthlyClassLimit(twice, "2027-02-18"), 6)
+    assert.equal(getMembershipAccessStatus(twice, "2027-02-23").status, "EXPIRED")
+    const withoutCutoff = { ...twice, event: { ...twice.event, summerMembershipLastDay: null } }
+    assert.equal(getMembershipMonthlyClassLimit(withoutCutoff, "2027-02-18"), 8)
+    assert.equal(getMembershipAccessStatus(withoutCutoff, "2027-02-23").status, "OK")
+    const otherPlan = { ...twice, ticketType: { ...twice.ticketType, membershipScheduleKey: "BRONCE" } }
+    assert.equal(getMembershipClassesByMonth(otherPlan), null)
+    assert.equal(getMembershipAccessStatus(otherPlan, "2027-02-22").status, "BLACKOUT")
+    assert.equal(getMembershipAccessStatus(ticket("2027-01-04", LMV), "2027-02-22").status, "OK")
 })
 
 test("planes que no son de verano o sin horario conservan el tope del plan", () => {

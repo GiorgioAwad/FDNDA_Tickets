@@ -72,7 +72,7 @@ export async function GET(
             data: withoutAccessToken(event),
         }, {
             headers: {
-                "Cache-Control": PUBLIC_CACHE_CONTROL,
+                "Cache-Control": skipCache ? "no-store" : PUBLIC_CACHE_CONTROL,
             },
         })
     } catch (error) {

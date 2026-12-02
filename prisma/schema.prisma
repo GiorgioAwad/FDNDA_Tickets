@@ -289,6 +289,8 @@ model Event {
   membershipStartFixed    DateTime?         @db.Date
   membershipStartMin      DateTime?         @db.Date
   membershipStartMax      DateTime?         @db.Date
+  // Último día inclusive de las membresías de verano de este evento.
+  summerMembershipLastDay DateTime?         @db.Date
   // Cierre extraordinario programado para todas las membresías de este evento.
   // A diferencia del congelamiento voluntario individual, puede abarcar varios meses.
   membershipFreezeStart   DateTime?         @db.Date

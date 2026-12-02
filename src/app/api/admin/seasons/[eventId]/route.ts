@@ -5,8 +5,13 @@ import { ADMIN_MESSAGES } from "@/lib/admin-messages"
 import { logAdminAction } from "@/lib/admin-action-log"
 import { getCurrentUser } from "@/lib/auth"
 import { onEventUpdated } from "@/lib/cached-queries"
+import { isValidDateKey } from "@/lib/event-duplication-schedule"
+import { isSummerMembership } from "@/lib/membership-config"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 import { prisma } from "@/lib/prisma"
+import { formatDateUTC } from "@/lib/qr"
+import { getPlanMembershipExpiry } from "@/lib/scan-helpers"
+import { parseDateOnly } from "@/lib/utils"
 import {
     applyAbioMembershipLink,
     getSeasonReadiness,
@@ -35,11 +40,13 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
                 id: true,
                 slug: true,
                 title: true,
+                category: true,
                 isPublished: true,
                 servilexSucursalCode: true,
                 startDate: true,
                 endDate: true,
                 membershipStartFixed: true,
+                summerMembershipLastDay: true,
                 ticketTypes: {
                     orderBy: { sortOrder: "asc" },
                     select: {
@@ -71,6 +78,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
 type Body =
     | { action: "ABIO"; services: Record<string, string>; pool?: string | null; serviceStartDate?: string | null; preview?: boolean }
     | { action: "PRICES"; prices: Record<string, number>; updateTexts?: boolean; reason?: string }
+    | { action: "SUMMER_LAST_DAY"; lastDay: string | null; previousLastDay: string | null; reason: string }
     | { action: "PUBLISH"; publish: boolean; withoutAbioReason?: string }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ eventId: string }> }) {
@@ -112,6 +120,74 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             await onEventUpdated(eventId)
             await logAdminAction({ actorEmail: user.email, area: "TEMPORADA", action: "CAMBIAR_PRECIOS", targetId: eventId, reason: body.reason ?? null, summary: changes })
             return NextResponse.json({ success: true, data: { changes } })
+        }
+
+        if (body.action === "SUMMER_LAST_DAY") {
+            const { lastDay, previousLastDay } = body
+            const reason = typeof body.reason === "string" ? body.reason.trim() : ""
+            if (reason.length < 10 || reason.length > 500) {
+                return NextResponse.json({ success: false, error: "Escribe un motivo de 10 a 500 caracteres." }, { status: 400 })
+            }
+            if (lastDay !== null && (typeof lastDay !== "string" || !isValidDateKey(lastDay))) {
+                return NextResponse.json({ success: false, error: "Ingresa una fecha válida." }, { status: 400 })
+            }
+
+            const event = await prisma.event.findUnique({
+                where: { id: eventId },
+                select: {
+                    category: true,
+                    membershipStartFixed: true,
+                    summerMembershipLastDay: true,
+                    ticketTypes: {
+                        where: { membershipDurationMonths: { gt: 0 }, monthlyClassLimit: { gt: 0 } },
+                        select: { membershipScheduleKey: true, membershipDurationMonths: true },
+                    },
+                },
+            })
+            if (!event) return NextResponse.json({ success: false, error: "No se encontró el evento." }, { status: 404 })
+
+            const start = event.membershipStartFixed
+            const summerPlans = event.ticketTypes.filter((plan) => isSummerMembership(plan.membershipScheduleKey))
+            if (event.category !== "ACADEMIA" || !start || summerPlans.length === 0) {
+                return NextResponse.json({ success: false, error: "Elige una temporada de verano con fecha de inicio fija." }, { status: 400 })
+            }
+            const startsOn = formatDateUTC(start)
+            if (lastDay && (lastDay < startsOn || summerPlans.some((plan) =>
+                lastDay >= getPlanMembershipExpiry(plan.membershipScheduleKey, start, plan.membershipDurationMonths ?? 0)
+            ))) {
+                return NextResponse.json({ success: false, error: "El último día debe estar entre el inicio de clases y el fin habitual de los planes de verano." }, { status: 400 })
+            }
+
+            const before = event.summerMembershipLastDay ? formatDateUTC(event.summerMembershipLastDay) : null
+            if (before === lastDay) return NextResponse.json({ success: true, data: { summerMembershipLastDay: lastDay } })
+            const changed = previousLastDay === before && await prisma.$transaction(async (tx) => {
+                const result = await tx.event.updateMany({
+                    where: {
+                        id: eventId,
+                        category: event.category,
+                        membershipStartFixed: start,
+                        summerMembershipLastDay: event.summerMembershipLastDay,
+                    },
+                    data: { summerMembershipLastDay: lastDay ? parseDateOnly(lastDay) : null },
+                })
+                if (result.count === 0) return false
+                await tx.adminActionLog.create({
+                    data: {
+                        actorEmail: user.email,
+                        area: "TEMPORADA",
+                        action: "CAMBIAR_ULTIMO_DIA_VERANO",
+                        targetId: eventId,
+                        reason,
+                        summary: { before, after: lastDay },
+                    },
+                })
+                return true
+            })
+            if (!changed) {
+                return NextResponse.json({ success: false, error: "La temporada cambió mientras editabas. Vuelve a abrirla para revisar la fecha actual." }, { status: 409 })
+            }
+            await onEventUpdated(eventId)
+            return NextResponse.json({ success: true, data: { summerMembershipLastDay: lastDay } })
         }
 
         if (body.action === "PUBLISH") {

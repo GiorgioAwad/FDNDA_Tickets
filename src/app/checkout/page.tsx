@@ -51,6 +51,7 @@ type AppliedDiscount = {
 }
 
 type EventCategory = "EVENTO" | "PISCINA_LIBRE" | "ACADEMIA"
+type CheckoutMembershipConfig = MembershipStartConfig & { summerMembershipLastDay: string | null }
 
 export default function CheckoutPage() {
     const router = useRouter()
@@ -114,7 +115,7 @@ export default function CheckoutPage() {
     const categoryRequestsRef = useRef(new Set<string>())
     // Config de inicio de membresía por evento (fija / rango), cargada del API.
     const [membershipStartConfigById, setMembershipStartConfigById] = useState<
-        Record<string, MembershipStartConfig>
+        Record<string, CheckoutMembershipConfig>
     >({})
     const membershipConfigRequestsRef = useRef(new Set<string>())
 
@@ -383,12 +384,12 @@ export default function CheckoutPage() {
 
             const toDay = (value: unknown) =>
                 typeof value === "string" && value.length >= 10 ? value.slice(0, 10) : null
-            const updates: Record<string, MembershipStartConfig> = {}
+            const updates: Record<string, CheckoutMembershipConfig> = {}
             await Promise.all(
                 pending.map(async (eventId) => {
                     try {
                         // fresh=true evita el cache de 60s para reflejar la config recién guardada.
-                        const response = await fetch(`/api/events/${encodeURIComponent(eventId)}?fresh=true`)
+                        const response = await fetch(`/api/events/${encodeURIComponent(eventId)}?fresh=true`, { cache: "no-store" })
                         if (!response.ok) return
                         const payload = await response.json()
                         const data = payload?.data
@@ -396,6 +397,7 @@ export default function CheckoutPage() {
                             fixed: toDay(data?.membershipStartFixed),
                             min: toDay(data?.membershipStartMin),
                             max: toDay(data?.membershipStartMax),
+                            summerMembershipLastDay: toDay(data?.summerMembershipLastDay),
                         }
                     } catch {
                         // best-effort: si falla, queda en modo default
@@ -1225,6 +1227,9 @@ export default function CheckoutPage() {
 
                                                         // Fecha fija: aviso de solo lectura (todos inician ese día).
                                                         if (setup.mode === "fixed") {
+                                                            const summerNote = membershipStartConfigById[item.eventId]?.summerMembershipLastDay
+                                                                ? "Pago único por enero y febrero de 2027."
+                                                                : "Pago único por enero y febrero de 2027. Vigencia hasta el 28 de febrero."
                                                             return (
                                                                 <div className="rounded-md border border-dashed border-emerald-200 bg-emerald-50 px-3 py-3">
                                                                     <p className="text-xs font-medium text-emerald-800">
@@ -1235,7 +1240,7 @@ export default function CheckoutPage() {
                                                                     </p>
                                                                     <p className="mt-1 text-[11px] text-emerald-700">
                                                                         {isSummerMembership(item.membershipScheduleKey)
-                                                                            ? "Pago único por enero y febrero de 2027. Vigencia hasta el 28 de febrero."
+                                                                            ? summerNote
                                                                             : "Todas las membresías de este plan inician en esta fecha. No aplica en enero ni febrero."}
                                                                     </p>
                                                                 </div>

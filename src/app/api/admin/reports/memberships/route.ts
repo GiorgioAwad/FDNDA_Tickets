@@ -78,6 +78,7 @@ export async function GET(request: NextRequest) {
                         endDate: true,
                         servilexSucursalCode: true,
                         membershipStartFixed: true,
+                        summerMembershipLastDay: true,
                         membershipFreezeStart: true,
                         membershipFreezeEnd: true,
                         membershipFreezeExtensionMonths: true,

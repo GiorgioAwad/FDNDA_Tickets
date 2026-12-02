@@ -80,6 +80,7 @@ export const membershipChangeInclude = {
             endDate: true,
             category: true,
             membershipStartFixed: true,
+            summerMembershipLastDay: true,
             membershipFreezeStart: true,
             membershipFreezeEnd: true,
             membershipFreezeExtensionMonths: true,
@@ -271,6 +272,7 @@ export function toScanTicket(args: {
         title: string
         startDate: Date
         endDate: Date
+        summerMembershipLastDay?: Date | null
         membershipStartFixed: Date | null
         membershipFreezeStart?: Date | null
         membershipFreezeEnd?: Date | null
@@ -303,6 +305,7 @@ export function toScanTicket(args: {
             title: args.event.title,
             startDate: args.event.startDate,
             endDate: args.event.endDate,
+            summerMembershipLastDay: args.event.summerMembershipLastDay,
             membershipStartFixed: args.event.membershipStartFixed,
             membershipFreezeStart: args.event.membershipFreezeStart,
             membershipFreezeEnd: args.event.membershipFreezeEnd,

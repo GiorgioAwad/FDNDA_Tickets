@@ -7,6 +7,7 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, CircleDashed, ExternalLink, Sea
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
+import { isSummerMembership } from "@/lib/membership-config"
 
 interface TypeRow {
     id: string
@@ -29,6 +30,7 @@ interface EventRow {
     startDate: string
     endDate: string
     membershipStartFixed: string | null
+    summerMembershipLastDay?: string | null
     servilexSucursalCode: string
     sucursalName?: string
     ticketTypes: TypeRow[]
@@ -106,6 +108,8 @@ export default function TemporadasPage() {
 
     // Precios de un evento ya creado
     const [newPrices, setNewPrices] = useState<Record<string, string>>({})
+    const [summerLastDay, setSummerLastDay] = useState("")
+    const [summerLastDayReason, setSummerLastDayReason] = useState("")
     const [withoutAbioReason, setWithoutAbioReason] = useState("")
 
     const loadEvents = useCallback(async (q: string) => {
@@ -133,6 +137,8 @@ export default function TemporadasPage() {
         setServices(Object.fromEntries(event.ticketTypes.filter((t) => t.membershipScheduleKey).map((t) => [t.id, t.servilexServiceCode ?? ""])))
         setPool(event.ticketTypes.find((t) => t.servilexPoolCode)?.servilexPoolCode ?? "")
         setNewPrices(Object.fromEntries(event.ticketTypes.map((t) => [t.id, String(t.price)])))
+        setSummerLastDay(dateOnly(event.summerMembershipLastDay))
+        setSummerLastDayReason("")
     }, [])
 
     function chooseBase(event: EventRow) {
@@ -227,6 +233,32 @@ export default function TemporadasPage() {
         await loadTarget(target.id)
     }
 
+    async function saveSummerLastDay() {
+        if (!target) return
+        setBusy(true)
+        setFeedback(null)
+        try {
+            const lastDay = summerLastDay || null
+            const payload = await postJson(`/api/admin/seasons/${target.id}`, {
+                action: "SUMMER_LAST_DAY",
+                lastDay,
+                previousLastDay: dateOnly(target.summerMembershipLastDay) || null,
+                reason: summerLastDayReason,
+            })
+            if (!payload.success) {
+                setFeedback({ ok: false, text: payload.error ?? "No se pudo guardar el último día de clases." })
+                return
+            }
+            setTarget({ ...target, summerMembershipLastDay: lastDay })
+            setSummerLastDayReason("")
+            setFeedback({ ok: true, text: "Cierre actualizado. Los carnets de verano muestran las clases del calendario ajustado." })
+        } catch {
+            setFeedback({ ok: false, text: "Se perdió la conexión. Revisa la fecha guardada antes de volver a intentarlo." })
+        } finally {
+            setBusy(false)
+        }
+    }
+
     async function publish(next: boolean) {
         if (!target) return
         setBusy(true)
@@ -276,7 +308,7 @@ export default function TemporadasPage() {
                                 Crear uno nuevo copiando otro
                             </Button>
                             <Button variant={mode === "continuar" ? "default" : "outline"} size="sm" onClick={() => setMode("continuar")}>
-                                Continuar uno ya creado (ABIO, precios, publicar)
+                                Continuar uno ya creado
                             </Button>
                         </div>
                     </CardHeader>
@@ -458,7 +490,7 @@ export default function TemporadasPage() {
                                 </>
                             ) : null}
                             <Button variant="ghost" onClick={() => setStep("publicar")}>
-                                {membershipTypes.length ? "Saltar por ahora" : "Continuar"}
+                                Ir a Revisar y publicar
                             </Button>
                         </div>
                     </CardContent>
@@ -514,6 +546,49 @@ export default function TemporadasPage() {
                                 Guardar precios
                             </Button>
                         </div>
+
+                        {target.category === "ACADEMIA" && target.membershipStartFixed &&
+                            membershipTypes.some((type) => isSummerMembership(type.membershipScheduleKey)) ? (
+                            <section className="space-y-3 rounded-lg border border-slate-200 p-3" aria-labelledby="summer-close-title">
+                                <h3 id="summer-close-title" className="text-sm font-medium text-slate-800">Cierre de clases de verano</h3>
+                                <p id="summer-close-help" className="text-sm text-slate-600">
+                                    La fecha se incluye en la vigencia. El cambio ajusta las clases de los carnets comprados y las próximas compras de este evento. Deja la fecha vacía para volver al calendario habitual.
+                                </p>
+                                <div className="grid gap-3 md:grid-cols-2">
+                                    <label className="block text-sm text-slate-700">
+                                        Último día de vigencia
+                                        <Input
+                                            className="mt-1"
+                                            type="date"
+                                            min={dateOnly(target.membershipStartFixed)}
+                                            value={summerLastDay}
+                                            onChange={(e) => setSummerLastDay(e.target.value)}
+                                            aria-describedby="summer-close-help"
+                                            disabled={busy}
+                                        />
+                                    </label>
+                                    <label className="block text-sm text-slate-700">
+                                        Motivo del cambio (mínimo 10 caracteres)
+                                        <Input
+                                            className="mt-1"
+                                            value={summerLastDayReason}
+                                            onChange={(e) => setSummerLastDayReason(e.target.value)}
+                                            minLength={10}
+                                            maxLength={500}
+                                            disabled={busy}
+                                        />
+                                    </label>
+                                </div>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy || summerLastDay === dateOnly(target.summerMembershipLastDay) || summerLastDayReason.trim().length < 10}
+                                    onClick={() => void saveSummerLastDay()}
+                                >
+                                    Guardar cierre de verano
+                                </Button>
+                            </section>
+                        ) : null}
 
                         {!target.isPublished && readiness && !readiness.ready ? (
                             <label className="block text-sm">

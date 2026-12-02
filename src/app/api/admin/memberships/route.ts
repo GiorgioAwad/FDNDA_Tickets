@@ -48,6 +48,7 @@ const membershipTicketSelect = {
             startDate: true,
             endDate: true,
             membershipStartFixed: true,
+            summerMembershipLastDay: true,
             membershipStartMin: true,
             membershipStartMax: true,
             membershipFreezeStart: true,
@@ -129,7 +130,13 @@ function serializeMembershipTicket(ticket: MembershipTicketRecord) {
     const freezeRanges = getFreezeRanges(ticket)
     const membershipExpiry =
         resolvedStartDate && durationMonths > 0
-            ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, resolvedStartDate, durationMonths, freezeRanges)
+            ? getPlanMembershipExpiry(
+                ticket.ticketType.membershipScheduleKey,
+                resolvedStartDate,
+                durationMonths,
+                freezeRanges,
+                ticket.event.summerMembershipLastDay
+            )
             : null
 
     return {
