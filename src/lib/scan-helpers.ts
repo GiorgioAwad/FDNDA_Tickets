@@ -1,7 +1,7 @@
 import { formatDateUTC, formatDateLocal, getTodayDateString } from "@/lib/qr"
 import { getDaysBetween } from "@/lib/utils"
 import { extractTicketValidDates, parseTicketScheduleConfig } from "@/lib/ticket-schedule"
-import { MEMBERSHIP_BLACKOUT_MONTHS, isBlackoutMonth, getMembershipBlackoutMonths, isSummerMembership } from "@/lib/membership-config"
+import { MEMBERSHIP_BLACKOUT_MONTHS, isBlackoutMonth, getMembershipBlackoutMonths, isSummerMembership, getVidenaSummer2027EndDate } from "@/lib/membership-config"
 import {
     parseMembershipScheduleSelection,
     getEffectiveMembershipSchedule,
@@ -63,6 +63,7 @@ export type ScanTicket = {
         startDate: Date
         endDate: Date
         category?: string
+        servilexSucursalCode?: string | null
         membershipStartFixed?: Date | null
         membershipFreezeStart?: Date | null
         membershipFreezeEnd?: Date | null
@@ -468,22 +469,23 @@ export const getMembershipExpiry = (
 }
 
 /**
- * Expiración según el plan. Verano: vale por meses CALENDARIO completos (enero y
- * febrero), así que vence el 1 de marzo (exclusivo) aunque el inicio sea el 11
- * de enero; no admite congelamientos. Resto de planes: ciclo anclado al día de
- * inicio con blackout + freezes (getMembershipExpiry).
+ * Expiración según el plan. Verano usa meses calendario y no admite
+ * congelamientos. Los demás planes usan el ciclo anclado al día de inicio.
  */
 export const getPlanMembershipExpiry = (
     scheduleKey: string | null | undefined,
     anchor: Date,
     durationMonths: number,
-    freezes: readonly MembershipFreezeMonthRange[] = []
+    freezes: readonly MembershipFreezeMonthRange[] = [],
+    sucursalCode?: string | null
 ): string => {
     if (isSummerMembership(scheduleKey)) {
         const startStr = formatDateUTC(anchor)
         const [sy, sm] = startStr.split("-").map(Number)
         if (!sy || !sm || durationMonths <= 0) return startStr
-        return addMonthsToParts(sy, sm, 1, durationMonths)
+        const calendarExpiry = addMonthsToParts(sy, sm, 1, durationMonths)
+        const videnaEnd = getVidenaSummer2027EndDate(scheduleKey, sucursalCode, startStr)
+        return videnaEnd && videnaEnd < calendarExpiry ? videnaEnd : calendarExpiry
     }
     return getMembershipExpiry(anchor, durationMonths, getMembershipBlackoutMonths(scheduleKey), freezes)
 }
@@ -514,7 +516,7 @@ export const getMembershipAccessStatus = (
     const freezes = getMembershipFreezeRanges(ticket)
     const startStr = formatDateUTC(anchor)
     const expiryStr = isSummerMembership(ticket.ticketType.membershipScheduleKey)
-        ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, anchor, duration)
+        ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, anchor, duration, [], ticket.event.servilexSucursalCode)
         : getMembershipExpiry(anchor, duration, blackout, freezes)
     const monthOneBased = Number(today.split("-")[1])
 
@@ -667,7 +669,7 @@ const nextDateStr = (dateStr: string): string => {
 /**
  * Verano: clases que el alumno REALMENTE recibe cada mes = días de su horario
  * semanal entre el inicio de la membresía y el vencimiento (con inicio el 11 de
- * enero: 9 en enero y 12 en febrero en 3x; 6 y 8 en 2x). Tope: monthlyClassLimit.
+ * enero: 9 en enero en 3x y 6 en 2x). Tope: monthlyClassLimit.
  * No descuenta feriados. null si no es verano o no tiene horario.
  */
 export const getMembershipClassesByMonth = (
@@ -682,7 +684,7 @@ export const getMembershipClassesByMonth = (
     const weekdays = new Set<number>(selection.sessions.map((s) => s.weekday))
     const limit = ticket.ticketType.monthlyClassLimit ?? 0
     const startStr = formatDateUTC(anchor)
-    const expiryStr = getPlanMembershipExpiry(key, anchor, duration)
+    const expiryStr = getPlanMembershipExpiry(key, anchor, duration, [], ticket.event.servilexSucursalCode)
     const counts = new Map<string, number>()
     for (let day = startStr; day < expiryStr; day = nextDateStr(day)) {
         const month = day.slice(0, 7)

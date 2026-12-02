@@ -146,6 +146,7 @@ export async function GET(request: NextRequest) {
                     title: ticket.event.title,
                     startDate: ticket.event.startDate,
                     endDate: ticket.event.endDate,
+                    servilexSucursalCode: event.servilexSucursalCode,
                     membershipStartFixed: ticket.event.membershipStartFixed,
                     membershipFreezeStart: ticket.event.membershipFreezeStart,
                     membershipFreezeEnd: ticket.event.membershipFreezeEnd,

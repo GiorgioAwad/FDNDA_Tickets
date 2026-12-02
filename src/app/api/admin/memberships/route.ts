@@ -129,7 +129,13 @@ function serializeMembershipTicket(ticket: MembershipTicketRecord) {
     const freezeRanges = getFreezeRanges(ticket)
     const membershipExpiry =
         resolvedStartDate && durationMonths > 0
-            ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, resolvedStartDate, durationMonths, freezeRanges)
+            ? getPlanMembershipExpiry(
+                ticket.ticketType.membershipScheduleKey,
+                resolvedStartDate,
+                durationMonths,
+                freezeRanges,
+                ticket.event.servilexSucursalCode
+            )
             : null
 
     return {

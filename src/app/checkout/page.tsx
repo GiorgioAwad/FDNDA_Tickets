@@ -19,6 +19,7 @@ import {
 import {
     validateMembershipStartDate,
     isSummerMembership,
+    getVidenaSummer2027EndDate,
     resolveMembershipStartSetup,
     type MembershipStartConfig,
 } from "@/lib/membership-config"
@@ -1225,6 +1226,14 @@ export default function CheckoutPage() {
 
                                                         // Fecha fija: aviso de solo lectura (todos inician ese día).
                                                         if (setup.mode === "fixed") {
+                                                            const videnaEnd = getVidenaSummer2027EndDate(
+                                                                item.membershipScheduleKey,
+                                                                item.membershipScheduleSucursal,
+                                                                setup.fixed
+                                                            )
+                                                            const summerNote = videnaEnd
+                                                                ? "Pago único por enero y febrero de 2027."
+                                                                : "Pago único por enero y febrero de 2027. Vigencia hasta el 28 de febrero."
                                                             return (
                                                                 <div className="rounded-md border border-dashed border-emerald-200 bg-emerald-50 px-3 py-3">
                                                                     <p className="text-xs font-medium text-emerald-800">
@@ -1235,7 +1244,7 @@ export default function CheckoutPage() {
                                                                     </p>
                                                                     <p className="mt-1 text-[11px] text-emerald-700">
                                                                         {isSummerMembership(item.membershipScheduleKey)
-                                                                            ? "Pago único por enero y febrero de 2027. Vigencia hasta el 28 de febrero."
+                                                                            ? summerNote
                                                                             : "Todas las membresías de este plan inician en esta fecha. No aplica en enero ni febrero."}
                                                                     </p>
                                                                 </div>

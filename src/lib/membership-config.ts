@@ -33,6 +33,16 @@ export const SUMMER_MEMBERSHIP_SCHEDULE_KEYS: readonly string[] = [
 export const isSummerMembership = (scheduleKey?: string | null): boolean =>
     Boolean(scheduleKey && (SUMMER_MEMBERSHIP_SCHEDULE_KEYS.includes(scheduleKey) || scheduleKey.startsWith("VERANO_")))
 
+/** La última semana de febrero de 2027 no tiene clases de verano en VIDENA. */
+export const getVidenaSummer2027EndDate = (
+    scheduleKey: string | null | undefined,
+    sucursalCode: string | null | undefined,
+    startDate: string
+): string | null =>
+    sucursalCode === "03" && startDate.startsWith("2027-01-") && isSummerMembership(scheduleKey)
+        ? "2027-02-22"
+        : null
+
 /** Summer passes use consecutive calendar months, including January and February. */
 export const getMembershipBlackoutMonths = (scheduleKey?: string | null): readonly number[] =>
     isSummerMembership(scheduleKey) ? [] : MEMBERSHIP_BLACKOUT_MONTHS

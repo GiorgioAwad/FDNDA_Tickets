@@ -15,7 +15,6 @@ import {
 import {
     getMembershipPeriod,
     getMembershipQuotaPeriod,
-    getPlanMembershipExpiry,
     getMembershipClassesByMonth,
     getMembershipMonthlyClassLimit,
     getMembershipAccessStatus,
@@ -434,14 +433,9 @@ export async function GET(
             ? getMembershipQuotaPeriod(todayStr, membershipAnchor)
             : null
         const isFixedTerm = isFixedTermMembership(ticket)
-        const freezeRanges = getMembershipFreezeRanges(ticket)
         const scheduledFreeze = getMembershipScheduledFreeze(ticket)
-        const membershipExpiry = isFixedTerm && membershipAnchor
-            ? getPlanMembershipExpiry(ticket.ticketType.membershipScheduleKey, membershipAnchor, ticket.ticketType.membershipDurationMonths!, freezeRanges)
-            : null
-        const membershipAccess = isFixedTerm
-            ? getMembershipAccessStatus(ticket, dateStr)
-            : { status: "NOT_APPLICABLE" as const, startStr: "", expiryStr: "" }
+        const membershipAccess = getMembershipAccessStatus(ticket, dateStr)
+        const membershipExpiry = membershipAccess.expiryStr || null
         // Membresía con varios ingresos por día (ORO): el cupo cuenta por SCANS VALID
         // del mes (cada ingreso es una clase), no por días/entitlements.
         const allowMultiDaily = isMembership && ticket.ticketType.allowMultipleDailyScans === true

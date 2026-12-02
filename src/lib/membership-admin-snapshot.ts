@@ -271,6 +271,7 @@ export function toScanTicket(args: {
         title: string
         startDate: Date
         endDate: Date
+        servilexSucursalCode?: string | null
         membershipStartFixed: Date | null
         membershipFreezeStart?: Date | null
         membershipFreezeEnd?: Date | null
@@ -303,6 +304,7 @@ export function toScanTicket(args: {
             title: args.event.title,
             startDate: args.event.startDate,
             endDate: args.event.endDate,
+            servilexSucursalCode: args.event.servilexSucursalCode,
             membershipStartFixed: args.event.membershipStartFixed,
             membershipFreezeStart: args.event.membershipFreezeStart,
             membershipFreezeEnd: args.event.membershipFreezeEnd,

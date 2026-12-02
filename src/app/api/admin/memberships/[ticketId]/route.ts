@@ -106,6 +106,7 @@ export async function GET(
                 title: record.event.title,
                 startDate: record.event.startDate,
                 endDate: record.event.endDate,
+                servilexSucursalCode: record.event.servilexSucursalCode,
                 membershipStartFixed: record.event.membershipStartFixed,
                 membershipFreezeStart: record.event.membershipFreezeStart,
                 membershipFreezeEnd: record.event.membershipFreezeEnd,
