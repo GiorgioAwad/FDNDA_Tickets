@@ -7,6 +7,7 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { PaginationControls } from "@/components/ui/pagination-controls"
+import { ABIO_EVENT_SUCURSALES, resolveAbioSucursalName } from "@/lib/abio-sucursales"
 import { 
     Loader2, 
     Users, 
@@ -52,6 +53,7 @@ interface UserData {
     name: string
     email: string
     role: "ADMIN" | "STAFF" | "TREASURY" | "USER"
+    staffReportSucursalCode: string | null
     emailVerifiedAt: string | null
     createdAt: string
     _count: {
@@ -79,6 +81,25 @@ interface UsersPageData {
 
 const PAGE_SIZE = 25
 
+function ReportBranchSelect({ id, value, onChange }: { id: string; value: string; onChange: (code: string) => void }) {
+    return (
+        <div className="space-y-2">
+            <label htmlFor={id} className="text-sm font-medium">Sede del reporte</label>
+            <select
+                id={id}
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+                className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
+            >
+                <option value="">Sin acceso a reportes de sede</option>
+                {ABIO_EVENT_SUCURSALES.map((sede) => (
+                    <option key={sede.code} value={sede.code}>{sede.name}</option>
+                ))}
+            </select>
+        </div>
+    )
+}
+
 export default function UsuariosPage() {
     const [data, setData] = useState<UsersPageData | null>(null)
     const [loading, setLoading] = useState(true)
@@ -90,11 +111,13 @@ export default function UsuariosPage() {
     // Modal states
     const [showRoleModal, setShowRoleModal] = useState(false)
     const [selectedUser, setSelectedUser] = useState<UserData | null>(null)
+    const [reportSucursal, setReportSucursal] = useState("")
     const [updatingRole, setUpdatingRole] = useState(false)
     const [showAddStaffModal, setShowAddStaffModal] = useState(false)
     const [newStaffEmail, setNewStaffEmail] = useState("")
     const [newStaffName, setNewStaffName] = useState("")
     const [newInternalRole, setNewInternalRole] = useState<"STAFF" | "TREASURY">("STAFF")
+    const [newReportSucursal, setNewReportSucursal] = useState("")
     const [addingStaff, setAddingStaff] = useState(false)
     
     // Reset password states
@@ -148,7 +171,7 @@ export default function UsuariosPage() {
             const response = await fetch(`/api/admin/users/${userId}/role`, {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ role: newRole })
+                body: JSON.stringify({ role: newRole, staffReportSucursalCode: reportSucursal || null })
             })
             const result = await response.json()
             if (result.success) {
@@ -177,6 +200,7 @@ export default function UsuariosPage() {
                     email: newStaffEmail,
                     name: newStaffName,
                     role: newInternalRole,
+                    staffReportSucursalCode: newReportSucursal || null,
                 })
             })
             const result = await response.json()
@@ -370,6 +394,7 @@ export default function UsuariosPage() {
                                 className="gap-2 bg-green-600 hover:bg-green-700"
                                 onClick={() => {
                                     setNewInternalRole("STAFF")
+                                    setNewReportSucursal("")
                                     setShowAddStaffModal(true)
                                 }}
                             >
@@ -381,6 +406,7 @@ export default function UsuariosPage() {
                                 className="gap-2 bg-emerald-600 hover:bg-emerald-700"
                                 onClick={() => {
                                     setNewInternalRole("TREASURY")
+                                    setNewReportSucursal("")
                                     setShowAddStaffModal(true)
                                 }}
                             >
@@ -445,6 +471,9 @@ export default function UsuariosPage() {
                                             </td>
                                             <td className="py-3">
                                                 {getRoleBadge(user.role)}
+                                                {user.role === "STAFF" && user.staffReportSucursalCode && (
+                                                    <p className="mt-1 text-xs text-gray-600">{resolveAbioSucursalName(user.staffReportSucursalCode)}</p>
+                                                )}
                                             </td>
                                             <td className="py-3">
                                                 {user.emailVerifiedAt ? (
@@ -479,9 +508,11 @@ export default function UsuariosPage() {
                                                         size="sm"
                                                         onClick={() => {
                                                             setSelectedUser(user)
+                                                            setReportSucursal(user.staffReportSucursalCode ?? "")
                                                             setShowRoleModal(true)
                                                         }}
-                                                        title="Cambiar rol"
+                                                        title="Editar rol y sede"
+                                                        aria-label="Editar rol y sede"
                                                     >
                                                         <UserCog className="h-4 w-4" />
                                                     </Button>
@@ -523,7 +554,7 @@ export default function UsuariosPage() {
                 <Modal onClose={() => { setShowRoleModal(false); setSelectedUser(null); }}>
                     <div className="bg-white rounded-xl p-6 w-full max-w-md mx-4 shadow-xl">
                         <div className="flex items-center justify-between mb-4">
-                            <h3 className="text-lg font-semibold">Cambiar Rol de Usuario</h3>
+                            <h3 className="text-lg font-semibold">Rol y sede del usuario</h3>
                             <button 
                                 onClick={() => {
                                     setShowRoleModal(false)
@@ -539,6 +570,23 @@ export default function UsuariosPage() {
                             <p className="text-sm text-gray-600 mb-1">Usuario:</p>
                             <p className="font-medium">{selectedUser.name}</p>
                             <p className="text-sm text-gray-500">{selectedUser.email}</p>
+                        </div>
+
+                        <div className="mb-4 space-y-2">
+                            <ReportBranchSelect id="staff-report-sucursal" value={reportSucursal} onChange={setReportSucursal} />
+                            {selectedUser.role === "STAFF" ? (
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={updatingRole || reportSucursal === (selectedUser.staffReportSucursalCode ?? "")}
+                                    onClick={() => handleRoleChange(selectedUser.id, "STAFF")}
+                                >
+                                    Guardar sede
+                                </Button>
+                            ) : (
+                                <p className="text-xs text-gray-600">Se aplica al seleccionar el rol Staff.</p>
+                            )}
                         </div>
 
                         <div className="mb-6">
@@ -640,6 +688,9 @@ export default function UsuariosPage() {
                                     <option value="TREASURY">Tesoreria</option>
                                 </select>
                             </div>
+                            {newInternalRole === "STAFF" && (
+                                <ReportBranchSelect id="new-staff-report-sucursal" value={newReportSucursal} onChange={setNewReportSucursal} />
+                            )}
                             <Button 
                                 type="submit" 
                                 className="w-full gap-2"

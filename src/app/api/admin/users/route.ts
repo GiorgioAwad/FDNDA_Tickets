@@ -55,6 +55,7 @@ export async function GET(request: NextRequest) {
                     name: true,
                     email: true,
                     role: true,
+                    staffReportSucursalCode: true,
                     emailVerifiedAt: true,
                     createdAt: true,
                     _count: {

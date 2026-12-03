@@ -22,6 +22,10 @@ export const ABIO_EVENT_SUCURSALES: readonly AbioEventSucursal[] = Object.entrie
     ABIO_SUCURSAL_NAME_REGISTRY
 ).map(([code, name]) => ({ code, name }))
 
+export function isKnownAbioSucursalCode(code: unknown): code is string {
+    return ABIO_EVENT_SUCURSALES.some((sucursal) => sucursal.code === code)
+}
+
 export type AbioEventSucursalCode = string
 
 export const DEFAULT_ABIO_EVENT_SUCURSAL_CODE: AbioEventSucursalCode = "01"

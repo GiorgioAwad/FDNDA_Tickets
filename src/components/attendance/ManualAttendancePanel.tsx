@@ -1,7 +1,7 @@
 "use client"
 
 import Link from "next/link"
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Badge } from "@/components/ui/badge"
@@ -10,10 +10,13 @@ import { Search, UserCheck, UserPlus, CheckCircle2, XCircle, Clock, Loader2, Cal
 export interface AttendanceEventOption {
     id: string
     title: string
+    venue: string
     startDate: string
     endDate: string
-    category: string
+    isPresale: boolean
 }
+
+const ALL_PRESALES = "presales"
 
 interface MembershipInfo {
     isMembership: boolean
@@ -37,6 +40,7 @@ interface TicketResult {
     ticketCode: string
     attendeeName: string | null
     attendeeDni: string | null
+    event: { id: string; title: string; venue: string }
     ticketType: { name: string; isPackage: boolean }
     attendance: { total: number; used: number; remaining: number }
     todayStatus: "AVAILABLE" | "USED" | "NO_ENTITLEMENT"
@@ -48,6 +52,13 @@ interface MarkResult {
     success: boolean
     message: string
     attendance?: { total: number; used: number; remaining: number }
+}
+
+interface SearchResult {
+    key: string
+    tickets: TicketResult[]
+    truncated?: boolean
+    error?: string
 }
 
 /** Clases del badge de plan según el nivel de membresía. */
@@ -70,55 +81,54 @@ interface ManualAttendancePanelProps {
  * /scanner/asistencia (STAFF) sin depender del endpoint admin de eventos.
  */
 export default function ManualAttendancePanel({ events }: ManualAttendancePanelProps) {
-    const [selectedEventId, setSelectedEventId] = useState("")
+    const hasPresales = events.some((event) => event.isPresale)
+    const [selectedEventId, setSelectedEventId] = useState(hasPresales ? ALL_PRESALES : "")
     const [query, setQuery] = useState("")
-    const [results, setResults] = useState<TicketResult[]>([])
-    const [searching, setSearching] = useState(false)
+    const [searchResult, setSearchResult] = useState<SearchResult | null>(null)
     const [markingId, setMarkingId] = useState<string | null>(null)
     const [markResults, setMarkResults] = useState<Record<string, MarkResult>>({})
     const [registeringGuestPassId, setRegisteringGuestPassId] = useState<string | null>(null)
     const [guestPassResults, setGuestPassResults] = useState<Record<string, MarkResult>>({})
-    const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const searchQuery = query.trim()
+    const searchKey = selectedEventId && searchQuery.length >= 3
+        ? JSON.stringify([selectedEventId, searchQuery])
+        : ""
+    const currentSearch = searchResult?.key === searchKey ? searchResult : null
+    const results = currentSearch?.tickets ?? []
+    const searching = Boolean(searchKey && !currentSearch)
 
-    // Search tickets
-    const searchTickets = useCallback(async (eventId: string, searchQuery: string) => {
-        if (!eventId || searchQuery.length < 3) {
-            setResults([])
-            return
-        }
-
-        setSearching(true)
-        try {
-            const res = await fetch("/api/scans/search", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ eventId, query: searchQuery }),
-            })
-            const data = await res.json()
-            if (data.success) {
-                setResults(data.data)
-            } else {
-                setResults([])
-            }
-        } catch {
-            console.error("Error searching")
-        } finally {
-            setSearching(false)
-        }
-    }, [])
-
-    // Debounced search on query change
     useEffect(() => {
-        if (debounceRef.current) clearTimeout(debounceRef.current)
-        if (!selectedEventId || query.length < 3) {
-            setResults([])
-            return
-        }
-        debounceRef.current = setTimeout(() => {
-            searchTickets(selectedEventId, query)
+        if (!searchKey) return
+        const controller = new AbortController()
+        const timer = setTimeout(async () => {
+            try {
+                const scope = selectedEventId === ALL_PRESALES ? { scope: ALL_PRESALES } : { eventId: selectedEventId }
+                const res = await fetch("/api/scans/search", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ ...scope, query: searchQuery }),
+                    signal: controller.signal,
+                })
+                const data = await res.json()
+                if (!res.ok || !data.success) throw new Error(data.error || "No se pudo completar la búsqueda.")
+                if (!controller.signal.aborted) {
+                    setSearchResult({ key: searchKey, tickets: data.data, truncated: data.truncated })
+                }
+            } catch (error) {
+                if (!controller.signal.aborted) {
+                    setSearchResult({
+                        key: searchKey,
+                        tickets: [],
+                        error: error instanceof Error ? error.message : "No se pudo completar la búsqueda.",
+                    })
+                }
+            }
         }, 350)
-        return () => { if (debounceRef.current) clearTimeout(debounceRef.current) }
-    }, [query, selectedEventId, searchTickets])
+        return () => {
+            clearTimeout(timer)
+            controller.abort()
+        }
+    }, [searchKey, searchQuery, selectedEventId])
 
     // Mark attendance
     const handleMarkAttendance = async (ticket: TicketResult) => {
@@ -129,7 +139,7 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                     ticketCode: ticket.ticketCode,
-                    eventId: selectedEventId,
+                    eventId: ticket.event.id,
                 }),
             })
             const data = await res.json()
@@ -146,8 +156,9 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
 
             // Update the ticket in results
             if (data.attendance) {
-                setResults((prev) =>
-                    prev.map((t) => {
+                setSearchResult((prev) => prev && ({
+                    ...prev,
+                    tickets: prev.tickets.map((t) => {
                         if (t.id !== ticket.id) return t
                         const multiDaily = t.membership?.multiDaily === true
                         const dailyLimit = t.membership?.dailyLimit ?? 2
@@ -165,8 +176,8 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                             todayStatus: data.valid && dailyExhausted ? ("USED" as const) : t.todayStatus,
                             membership: nextMembership,
                         }
-                    })
-                )
+                    }),
+                }))
             }
         } catch {
             setMarkResults((prev) => ({
@@ -197,7 +208,7 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
             const res = await fetch("/api/scans/guest-pass", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ ticketId: ticket.id, eventId: selectedEventId }),
+                body: JSON.stringify({ ticketId: ticket.id, eventId: ticket.event.id }),
             })
             const data = await res.json()
             const success = res.ok && data.success === true
@@ -212,8 +223,9 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
             }))
 
             if (data.guestPasses) {
-                setResults((prev) =>
-                    prev.map((current) =>
+                setSearchResult((prev) => prev && ({
+                    ...prev,
+                    tickets: prev.tickets.map((current) =>
                         current.id === ticket.id && current.membership
                             ? {
                                   ...current,
@@ -223,8 +235,8 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                                   },
                               }
                             : current
-                    )
-                )
+                    ),
+                }))
             }
         } catch {
             setGuestPassResults((prev) => ({
@@ -244,13 +256,14 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
         return new Date(dateStr).toLocaleDateString("es-PE", {
             day: "2-digit",
             month: "short",
+            timeZone: "America/Lima",
         })
     }
 
     return (
         <div className="space-y-6">
             <div>
-                <h1 className="text-2xl font-bold text-gray-900">Asistencia Manual</h1>
+                <h1 className="text-2xl font-bold text-gray-900">Asistencia manual</h1>
                 <p className="text-sm text-gray-500 mt-1">
                     Busca por DNI o nombre para marcar asistencia sin QR
                 </p>
@@ -258,27 +271,26 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
 
             {/* Event Selector */}
             <div className="bg-white rounded-xl border p-4">
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                    Selecciona el evento
+                <label htmlFor="attendance-event" className="block text-sm font-medium text-gray-700 mb-2">
+                    Buscar en
                 </label>
                 {events.length === 0 ? (
                     <p className="text-sm text-gray-500">No hay eventos vigentes.</p>
                 ) : (
                     <select
+                        id="attendance-event"
                         className="w-full rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
                         value={selectedEventId}
                         onChange={(e) => {
                             setSelectedEventId(e.target.value)
-                            setResults([])
-                            setMarkResults({})
-                            setGuestPassResults({})
-                            setQuery("")
+                            setSearchResult(null)
                         }}
                     >
-                        <option value="">-- Seleccionar evento --</option>
+                        <option value="">Seleccionar evento</option>
+                        {hasPresales && <option value={ALL_PRESALES}>Todas las preventas vigentes</option>}
                         {events.map((event) => (
                             <option key={event.id} value={event.id}>
-                                {event.title} ({formatDate(event.startDate)} - {formatDate(event.endDate)})
+                                {event.title} · {event.venue} ({formatDate(event.startDate)} - {formatDate(event.endDate)})
                             </option>
                         ))}
                     </select>
@@ -291,27 +303,34 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                     <div className="relative">
                         <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400" />
                         <Input
+                            aria-label="DNI o nombre del asistente o comprador"
                             className="pl-10"
-                            placeholder="Buscar por DNI o nombre (min. 3 caracteres)..."
+                            placeholder="DNI o nombre (mín. 3 caracteres)"
                             value={query}
-                            onChange={(e) => setQuery(e.target.value)}
+                            onChange={(e) => {
+                                setQuery(e.target.value)
+                                if (e.target.value.trim() !== searchQuery) setSearchResult(null)
+                            }}
                             autoFocus
                         />
                     </div>
                     {searching && (
-                        <div className="flex items-center gap-2 text-sm text-gray-500 mt-3">
+                        <div role="status" className="flex items-center gap-2 text-sm text-gray-500 mt-3">
                             <Loader2 className="h-4 w-4 animate-spin" />
                             Buscando...
                         </div>
                     )}
+                    {currentSearch?.error && <p role="alert" className="mt-3 text-sm text-red-700">{currentSearch.error}</p>}
                 </div>
             )}
 
             {/* Results */}
             {results.length > 0 && (
                 <div className="space-y-3">
-                    <p className="text-sm text-gray-500">
-                        {results.length} resultado{results.length !== 1 ? "s" : ""}
+                    <p role="status" className="text-sm text-gray-600">
+                        {currentSearch?.truncated
+                            ? `Mostrando ${results.length} resultados. Usa el DNI completo o selecciona una preventa para acotar la búsqueda.`
+                            : `${results.length} resultado${results.length !== 1 ? "s" : ""}`}
                     </p>
                     {results.map((ticket) => {
                         const mark = markResults[ticket.id]
@@ -347,7 +366,9 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                                                 </Badge>
                                             )}
                                         </div>
-                                        <p className="text-sm text-gray-500 mt-0.5">
+                                        <p className="mt-1 text-sm font-semibold text-blue-800">{ticket.event.title}</p>
+                                        <p className="text-sm text-gray-600">{ticket.event.venue}</p>
+                                        <p className="text-sm text-gray-600 mt-0.5">
                                             {ticket.ticketType.name}
                                         </p>
 
@@ -423,7 +444,7 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                                     </div>
 
                                     {/* Status & Action */}
-                                    <div className="flex items-center gap-2 sm:flex-col sm:items-end">
+                                    <div className="flex flex-wrap items-center gap-2 sm:flex-col sm:items-end">
                                         {ticket.todayStatus === "USED" && !mark && !multiDaily && (
                                             <Badge className="bg-yellow-100 text-yellow-800 border-yellow-200">
                                                 <CheckCircle2 className="h-3 w-3 mr-1" />
@@ -472,7 +493,7 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                                             <Button
                                                 size="sm"
                                                 onClick={() => handleMarkAttendance(ticket)}
-                                                disabled={isMarking}
+                                                disabled={markingId !== null}
                                                 className="gap-1.5"
                                             >
                                                 {isMarking ? (
@@ -488,7 +509,7 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
                                                 size="sm"
                                                 variant="outline"
                                                 onClick={() => handleRegisterGuestPass(ticket)}
-                                                disabled={isRegisteringGuestPass}
+                                                disabled={registeringGuestPassId !== null}
                                                 className="gap-1.5 border-amber-300 text-amber-800 hover:bg-amber-50"
                                             >
                                                 {isRegisteringGuestPass ? (
@@ -519,7 +540,7 @@ export default function ManualAttendancePanel({ events }: ManualAttendancePanelP
             )}
 
             {/* Empty states */}
-            {!searching && query.length >= 3 && results.length === 0 && selectedEventId && (
+            {currentSearch && !currentSearch.error && results.length === 0 && (
                 <div className="bg-white rounded-xl border p-8 text-center">
                     <Search className="h-8 w-8 text-gray-300 mx-auto mb-2" />
                     <p className="text-gray-500">No se encontraron resultados para &quot;{query}&quot;</p>

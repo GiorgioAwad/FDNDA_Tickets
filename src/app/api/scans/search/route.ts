@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser, hasRole } from "@/lib/auth"
+import { getCurrentAcademyPresaleFilter } from "@/lib/academy-presales"
 import {
     type ScanTicket,
     type MembershipDisplay,
@@ -23,6 +24,7 @@ import {
 // Tope del panel manual para membresías con varios ingresos por día (ORO,
 // BRONCE/PLATA con doble asistencia). Debe coincidir con lookup/route.ts.
 const MEMBERSHIP_MAX_DAILY_SCANS = 2
+const SEARCH_LIMIT = 20
 
 export const runtime = "nodejs"
 
@@ -38,10 +40,11 @@ export async function POST(request: NextRequest) {
         }
 
         const body = await request.json()
-        const eventId = typeof body.eventId === "string" ? body.eventId.trim() : ""
-        const query = typeof body.query === "string" ? body.query.trim() : ""
+        const eventId = typeof body?.eventId === "string" ? body.eventId.trim() : ""
+        const query = typeof body?.query === "string" ? body.query.trim() : ""
+        const allPresales = body?.scope === "presales"
 
-        if (!eventId) {
+        if (!eventId && !allPresales) {
             return NextResponse.json(
                 { success: false, error: "Evento requerido" },
                 { status: 400 }
@@ -57,15 +60,18 @@ export async function POST(request: NextRequest) {
 
         const today = getTodayDateString()
         const month = today.slice(0, 7)
+        const isFullDni = /^\d{8}$/.test(query)
+        const documentMatch = isFullDni ? { equals: query } : { contains: query }
         const tickets = await prisma.ticket.findMany({
             where: {
-                eventId,
+                ...(allPresales ? { event: getCurrentAcademyPresaleFilter() } : { eventId }),
                 status: "ACTIVE",
                 OR: [
-                    { attendeeDni: { contains: query } },
+                    { attendeeDni: documentMatch },
                     { attendeeName: { contains: query, mode: "insensitive" } },
-                    { user: { dni: { contains: query } } },
+                    { user: { dni: documentMatch } },
                     { user: { name: { contains: query, mode: "insensitive" } } },
+                    ...(isFullDni ? [{ order: { buyerDocType: "1", buyerDocNumber: query } }] : []),
                 ],
             },
             include: {
@@ -76,14 +82,14 @@ export async function POST(request: NextRequest) {
                 _count: { select: { membershipGuestPasses: { where: { month } } } },
                 user: { select: { name: true, dni: true } },
             },
-            take: 20,
-            orderBy: { createdAt: "desc" },
+            take: SEARCH_LIMIT + 1,
+            orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         })
 
         const todayDate = new Date(`${today}T12:00:00Z`)
 
         const results = await Promise.all(
-            tickets.map(async (ticket) => {
+            tickets.slice(0, SEARCH_LIMIT).map(async (ticket) => {
                 const scanTicket = ticket as unknown as ScanTicket
 
                 // Generate entitlements if missing
@@ -180,6 +186,7 @@ export async function POST(request: NextRequest) {
                     ticketCode: ticket.ticketCode,
                     attendeeName: ticket.attendeeName || ticket.user?.name || null,
                     attendeeDni: ticket.attendeeDni || ticket.user?.dni || null,
+                    event: { id: ticket.eventId, title: ticket.event.title, venue: ticket.event.venue },
                     ticketType: {
                         name: ticket.ticketType.name,
                         isPackage: ticket.ticketType.isPackage,
@@ -191,7 +198,7 @@ export async function POST(request: NextRequest) {
             })
         )
 
-        return NextResponse.json({ success: true, data: results })
+        return NextResponse.json({ success: true, data: results, truncated: tickets.length > SEARCH_LIMIT })
     } catch (error) {
         console.error("Scan search error:", error)
         return NextResponse.json(

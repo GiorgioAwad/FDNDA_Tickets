@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
+import { isKnownAbioSucursalCode } from "@/lib/abio-sucursales"
 
 export async function PATCH(
     request: Request,
@@ -14,7 +15,7 @@ export async function PATCH(
 
         const { id } = await params
         const body = await request.json()
-        const { role } = body
+        const { role, staffReportSucursalCode } = body
 
         // Validate role
         if (!["USER", "STAFF", "TREASURY", "ADMIN"].includes(role)) {
@@ -22,6 +23,11 @@ export async function PATCH(
                 { success: false, error: "Rol invalido" },
                 { status: 400 }
             )
+        }
+
+        if (role === "STAFF" && staffReportSucursalCode !== undefined &&
+            staffReportSucursalCode !== null && !isKnownAbioSucursalCode(staffReportSucursalCode)) {
+            return NextResponse.json({ success: false, error: "Sede inválida" }, { status: 400 })
         }
 
         // Prevent changing own role
@@ -47,12 +53,16 @@ export async function PATCH(
         // Update role
         const updatedUser = await prisma.user.update({
             where: { id },
-            data: { role },
+            data: {
+                role,
+                staffReportSucursalCode: role === "STAFF" ? staffReportSucursalCode : null,
+            },
             select: {
                 id: true,
                 name: true,
                 email: true,
                 role: true,
+                staffReportSucursalCode: true,
             }
         })
 

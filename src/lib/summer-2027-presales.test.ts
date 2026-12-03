@@ -2,7 +2,7 @@ import test from "node:test"
 import assert from "node:assert/strict"
 import { getMembershipBlackoutMonths, isSummerMembership, SUMMER_2027_2X_SCHEDULE_KEY, SUMMER_2027_3X_SCHEDULE_KEY } from "@/lib/membership-config"
 import { getMembershipScheduleProfile, matchMembershipSession, validateMembershipScheduleSelection } from "@/lib/membership-schedule"
-import { assertMembershipSlotCapacity, listMembershipLimitedSlots, maxMembershipStudents } from "@/lib/membership-slot-capacity"
+import { assertMembershipSlotCapacity, listMembershipLimitedSlots, maxMembershipStudents, membershipSlotKey } from "@/lib/membership-slot-capacity"
 
 // "CUPOS x Horario 2027 LIMA.xlsx": cupos por hora de inicio, iguales en L-M-V, M-J-S y Mar-Jue.
 const EXCEL: Record<string, Record<string, number>> = {
@@ -154,4 +154,45 @@ test("franja llena: error tipado con motivo y franja, y vista previa que no cuen
     await assert.rejects(assertMembershipSlotCapacityForScheduleChange(db, "tt", "moving", kid("17:00-18:00")), MembershipSlotCapacityExceededError)
     await assert.doesNotReject(assertMembershipSlotCapacityForScheduleChange(db, "tt", "moving", kid("16:00-17:00")))
     await assert.doesNotReject(assertMembershipSlotCapacityForScheduleChange(db, "tt", "t0", kid("17:00-18:00")))
+})
+
+test("reporte de sede separa canales y conserva los cupos de una matrícula con dos grupos de días", async () => {
+    const { getAcademyPlanInventoryReport } = await import("@/lib/membership-slot-inventory")
+    const profile = getMembershipScheduleProfile("01", SUMMER_2027_3X_SCHEDULE_KEY)!
+    const result = validateMembershipScheduleSelection(profile, {
+        category: "NINOS",
+        frequency: "MJS",
+        hours: { weekday: "15:00-16:00", saturday: "09:00-10:00" },
+    }, "01")
+    assert.ok(result.ok)
+    const schedule = result.selection
+    const weekdayKey = membershipSlotKey("NINOS", "MJS", "weekday", "15:00", "16:00")
+    const saturdayKey = membershipSlotKey("NINOS", "MJS", "saturday", "09:00", "10:00")
+    const db = {
+        ticketType: {
+            findUniqueOrThrow: async () => ({
+                id: "tt", name: "Preventa 3", capacity: 78, sold: 5, isActive: true,
+                membershipScheduleKey: SUMMER_2027_3X_SCHEDULE_KEY,
+                membershipSlotCapacities: { [weekdayKey]: 5 },
+                event: { servilexSucursalCode: "01" },
+            }),
+        },
+        $queryRaw: async () => [
+            { schedule, paid: true, provider: "IZIPAY" },
+            { schedule, paid: true, provider: "PRESENCIAL" },
+            { schedule, paid: true, provider: "COURTESY" },
+            { schedule, paid: false, provider: null },
+            { schedule: null, paid: false, provider: null },
+        ],
+    } as unknown as Parameters<typeof getAcademyPlanInventoryReport>[0]
+
+    const report = await getAcademyPlanInventoryReport(db, "tt")
+    assert.deepEqual(report.counts, { web: 1, inPerson: 1, courtesy: 1, pending: 2 })
+    assert.equal(report.available, 73)
+    assert.equal(report.unassigned, 1)
+    const weekday = report.slots.find((slot) => slot.key === weekdayKey)
+    const saturday = report.slots.find((slot) => slot.key === saturdayKey)
+    assert.deepEqual(weekday?.counts, { web: 1, inPerson: 1, courtesy: 1, pending: 1 })
+    assert.deepEqual(saturday?.counts, weekday?.counts)
+    assert.equal(weekday?.available, 1)
 })

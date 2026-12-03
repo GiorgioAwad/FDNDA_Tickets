@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs"
 import crypto from "crypto"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
+import { isKnownAbioSucursalCode } from "@/lib/abio-sucursales"
 
 const allowedRoles = ["STAFF", "TREASURY"] as const
 type InternalRole = (typeof allowedRoles)[number]
@@ -15,10 +16,11 @@ export async function POST(request: Request) {
         }
 
         const body = await request.json()
-        const { email, name, role } = body as {
+        const { email, name, role, staffReportSucursalCode } = body as {
             email?: string
             name?: string
             role?: InternalRole
+            staffReportSucursalCode?: unknown
         }
 
         if (!email || !name || !role) {
@@ -33,6 +35,11 @@ export async function POST(request: Request) {
                 { success: false, error: "Rol invalido" },
                 { status: 400 }
             )
+        }
+
+        const sucursalCode = role === "STAFF" ? staffReportSucursalCode ?? null : null
+        if (sucursalCode !== null && !isKnownAbioSucursalCode(sucursalCode)) {
+            return NextResponse.json({ success: false, error: "Sede inválida" }, { status: 400 })
         }
 
         const normalizedEmail = email.toLowerCase().trim()
@@ -65,6 +72,7 @@ export async function POST(request: Request) {
                 name: normalizedName,
                 passwordHash,
                 role,
+                staffReportSucursalCode: sucursalCode,
                 emailVerifiedAt: new Date(),
             },
             select: {

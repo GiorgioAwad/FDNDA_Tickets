@@ -5,6 +5,7 @@ import {
     assertMembershipSlotCapacity,
     countMembershipSlotReservations,
     listMembershipLimitedSlots,
+    listMembershipScheduleSlots,
     MAX_MEMBERSHIP_SLOT_CAPACITY,
     maxMembershipStudents,
     parseSlotCapacityOverrides,
@@ -14,7 +15,7 @@ import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catal
 
 type SlotDb = Pick<Prisma.TransactionClient, "$queryRaw" | "ticketType">
 
-async function loadLimitedProfile(db: SlotDb, ticketTypeId: string) {
+async function loadMembershipPlan(db: SlotDb, ticketTypeId: string) {
     await ensureMembershipScheduleCatalog()
     const type = await db.ticketType.findUniqueOrThrow({
         where: { id: ticketTypeId },
@@ -30,23 +31,37 @@ async function loadLimitedProfile(db: SlotDb, ticketTypeId: string) {
         },
     })
     const baseProfile = getMembershipScheduleProfile(type.event.servilexSucursalCode, type.membershipScheduleKey)
+    return { type, baseProfile }
+}
+
+async function loadLimitedProfile(db: SlotDb, ticketTypeId: string) {
+    const { type, baseProfile } = await loadMembershipPlan(db, ticketTypeId)
     if (!profileHasSlotCapacity(baseProfile)) return null
     return { type, baseProfile, profile: applySlotCapacityOverrides(baseProfile, type.membershipSlotCapacities) }
 }
 
+type ReservedSchedule = {
+    schedule: Prisma.JsonValue
+    paid: boolean
+    ticketId: string | null
+    provider: string | null
+}
+
 // One snapshot for both states: a payment completing between two separate
 // reads must not count the same student as both pending and paid.
-function readReservedSchedules(db: SlotDb, ticketTypeId: string) {
-    return db.$queryRaw<Array<{ schedule: Prisma.JsonValue; paid: boolean; ticketId: string | null }>>(Prisma.sql`
-        SELECT attendee->'membershipSchedule' AS schedule, false AS paid, NULL::text AS "ticketId"
+function readReservedSchedules(db: SlotDb, ticketTypeId: string, includeUnassignedUnits = false) {
+    return db.$queryRaw<ReservedSchedule[]>(Prisma.sql`
+        SELECT CASE WHEN jsonb_typeof(oi."attendeeData") = 'array'
+            THEN oi."attendeeData"->attendee.idx->'membershipSchedule' END AS schedule,
+            false AS paid, NULL::text AS "ticketId", NULL::text AS provider
         FROM order_items oi JOIN orders o ON o.id = oi."orderId"
-        CROSS JOIN LATERAL jsonb_array_elements(
-            CASE WHEN jsonb_typeof(oi."attendeeData") = 'array'
-                THEN oi."attendeeData" ELSE '[null]'::jsonb END
-        ) AS attendees(attendee)
+        CROSS JOIN LATERAL generate_series(0, CASE
+            WHEN ${includeUnassignedUnits} THEN oi.quantity
+            WHEN jsonb_typeof(oi."attendeeData") = 'array' THEN jsonb_array_length(oi."attendeeData")
+            ELSE 1 END - 1) AS attendee(idx)
         WHERE oi."ticketTypeId" = ${ticketTypeId} AND o.status = 'PENDING'
         UNION ALL
-        SELECT t."membershipSchedule" AS schedule, true AS paid, t.id AS "ticketId"
+        SELECT t."membershipSchedule" AS schedule, true AS paid, t.id AS "ticketId", o.provider
         FROM tickets t JOIN orders o ON o.id = t."orderId"
         WHERE t."ticketTypeId" = ${ticketTypeId} AND t.status = 'ACTIVE' AND o.status = 'PAID'
     `)
@@ -152,6 +167,83 @@ export async function getMembershipSlotInventoryReport(db: SlotDb, ticketTypeId:
             }
         }),
     }
+}
+
+export interface AcademySaleCounts {
+    web: number
+    inPerson: number
+    courtesy: number
+    pending: number
+}
+
+export interface AcademyPlanInventoryReport {
+    ticketTypeId: string
+    name: string
+    isActive: boolean
+    capacity: number | null
+    available: number | null
+    counts: AcademySaleCounts
+    unassigned: number
+    slots: Array<{
+        key: string
+        categoryLabel: string
+        frequencyLabel: string
+        groupLabel: string
+        start: string
+        end: string
+        capacity: number | null
+        available: number | null
+        counts: AcademySaleCounts
+    }>
+}
+
+/** Matrículas confirmadas y reservas vigentes, sin datos personales del comprador. */
+export async function getAcademyPlanInventoryReport(db: SlotDb, ticketTypeId: string): Promise<AcademyPlanInventoryReport> {
+    const { type, baseProfile } = await loadMembershipPlan(db, ticketTypeId)
+    const rows = await readReservedSchedules(db, ticketTypeId, true)
+    const schedules: Record<keyof AcademySaleCounts, unknown[]> = {
+        web: [], inPerson: [], courtesy: [], pending: [],
+    }
+    for (const { paid, provider, schedule } of rows) {
+        const channel = !paid ? "pending" : provider === "PRESENCIAL" ? "inPerson" : provider === "COURTESY" ? "courtesy" : "web"
+        schedules[channel].push(schedule)
+    }
+    const counts = {
+        web: schedules.web.length,
+        inPerson: schedules.inPerson.length,
+        courtesy: schedules.courtesy.length,
+        pending: schedules.pending.length,
+    }
+    const plan = {
+        ticketTypeId,
+        name: type.name,
+        isActive: type.isActive,
+        capacity: type.capacity || null,
+        available: type.capacity > 0 ? Math.max(0, type.capacity - type.sold) : null,
+        counts,
+    }
+    if (!baseProfile) return { ...plan, unassigned: 0, slots: [] }
+
+    const profile = applySlotCapacityOverrides(baseProfile, type.membershipSlotCapacities)
+    const web = countMembershipSlotReservations(profile, schedules.web)
+    const inPerson = countMembershipSlotReservations(profile, schedules.inPerson)
+    const courtesy = countMembershipSlotReservations(profile, schedules.courtesy)
+    const pending = countMembershipSlotReservations(profile, schedules.pending)
+    const slots = listMembershipScheduleSlots(profile).map((slot) => {
+        const counts = {
+            web: web.occupancy.get(slot.key) ?? 0,
+            inPerson: inPerson.occupancy.get(slot.key) ?? 0,
+            courtesy: courtesy.occupancy.get(slot.key) ?? 0,
+            pending: pending.occupancy.get(slot.key) ?? 0,
+        }
+        const occupied = counts.web + counts.inPerson + counts.courtesy + counts.pending
+        return {
+            ...slot,
+            counts,
+            available: slot.capacity === null ? null : Math.max(0, slot.capacity - occupied),
+        }
+    })
+    return { ...plan, slots, unassigned: web.invalid + inPerson.invalid + courtesy.invalid + pending.invalid }
 }
 
 export class MembershipSlotCapacityError extends Error {}

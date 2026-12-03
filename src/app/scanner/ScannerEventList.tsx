@@ -15,7 +15,8 @@ import {
     Search,
     Filter,
     X,
-    UserCheck
+    UserCheck,
+    BarChart3,
 } from "lucide-react"
 
 type ScannerEvent = {
@@ -29,9 +30,10 @@ type ScannerEvent = {
 
 interface ScannerEventListProps {
     events: ScannerEvent[]
+    showBranchReport: boolean
 }
 
-export default function ScannerEventList({ events }: ScannerEventListProps) {
+export default function ScannerEventList({ events, showBranchReport }: ScannerEventListProps) {
     const [searchTerm, setSearchTerm] = useState("")
     const [selectedDiscipline, setSelectedDiscipline] = useState<string | null>(null)
 
@@ -79,13 +81,24 @@ export default function ScannerEventList({ events }: ScannerEventListProps) {
                         <h1 className="text-xl sm:text-2xl font-bold text-gray-900">Scanner FDNDA</h1>
                         <p className="text-gray-500">Selecciona un evento para escanear</p>
                     </div>
-                    <Link href="/scanner/asistencia">
-                        <Button variant="outline" className="gap-2">
-                            <UserCheck className="h-4 w-4" />
-                            <span className="hidden sm:inline">Asistencia manual</span>
-                        </Button>
-                    </Link>
                 </div>
+
+                <nav aria-label="Herramientas de staff" className="mb-6 flex flex-wrap gap-2">
+                    <Button asChild variant="outline" className="gap-2">
+                        <Link href="/scanner/asistencia">
+                            <UserCheck className="h-4 w-4" />
+                            Asistencia manual
+                        </Link>
+                    </Button>
+                    {showBranchReport && (
+                        <Button asChild variant="outline" className="gap-2">
+                            <Link href="/scanner/sede">
+                                <BarChart3 className="h-4 w-4" />
+                                Ventas y cupos
+                            </Link>
+                        </Button>
+                    )}
+                </nav>
 
                 {/* Filters */}
                 <div className="bg-white rounded-xl shadow-sm p-3 sm:p-4 mb-6 space-y-4">

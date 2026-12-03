@@ -2,6 +2,7 @@ import { redirect } from "next/navigation"
 import { getCurrentUser, hasRole } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
 import { getEventActiveThreshold } from "@/lib/utils"
+import { getAcademyReportAccess } from "@/lib/academy-report-access"
 import ScannerEventList from "./ScannerEventList"
 
 export const dynamic = "force-dynamic"
@@ -33,8 +34,16 @@ export default async function ScannerSelectionPage() {
         redirect("/")
     }
 
-    const events: ScannerEvent[] = await getStaffEvents()
+    const [events, reportAccess] = await Promise.all([
+        getStaffEvents(),
+        getAcademyReportAccess(),
+    ])
 
-    return <ScannerEventList events={JSON.parse(JSON.stringify(events))} />
+    return (
+        <ScannerEventList
+            events={JSON.parse(JSON.stringify(events))}
+            showBranchReport={reportAccess?.role === "ADMIN" || Boolean(reportAccess?.sucursalCode)}
+        />
+    )
 }
 

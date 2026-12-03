@@ -5,7 +5,7 @@ export function membershipSlotKey(category: string, frequency: string, groupId: 
     return `${category}:${frequency}:${groupId}:${start}:${end}`
 }
 
-export interface MembershipLimitedSlot {
+interface MembershipScheduleSlot {
     key: string
     category: string
     categoryLabel: string
@@ -16,8 +16,13 @@ export interface MembershipLimitedSlot {
     start: string
     end: string
     /** Cupo del catálogo en código. */
-    defaultCapacity: number
+    defaultCapacity: number | null
     /** Cupo vigente (catálogo o editado desde el admin). */
+    capacity: number | null
+}
+
+export interface MembershipLimitedSlot extends MembershipScheduleSlot {
+    defaultCapacity: number
     capacity: number
 }
 
@@ -68,13 +73,18 @@ export function applySlotCapacityOverrides(profile: MembershipScheduleProfile, r
 
 /** Franjas con cupo del perfil, con el cupo del catálogo y el vigente. Ordenadas por hora. */
 export function listMembershipLimitedSlots(profile: MembershipScheduleProfile, rawOverrides?: unknown): MembershipLimitedSlot[] {
+    return listMembershipScheduleSlots(profile, rawOverrides).filter(
+        (slot): slot is MembershipLimitedSlot => slot.capacity !== null
+    )
+}
+
+export function listMembershipScheduleSlots(profile: MembershipScheduleProfile, rawOverrides?: unknown): MembershipScheduleSlot[] {
     const overrides = parseSlotCapacityOverrides(rawOverrides)
-    const slots: MembershipLimitedSlot[] = []
+    const slots: MembershipScheduleSlot[] = []
     for (const category of profile.categories) {
         for (const frequency of category.frequencies) {
             for (const group of frequency.dayGroups) {
                 for (const hour of group.hours) {
-                    if (hour.capacity === undefined) continue
                     const key = membershipSlotKey(category.id, frequency.id, group.id, hour.start, hour.end)
                     slots.push({
                         key,
@@ -86,8 +96,8 @@ export function listMembershipLimitedSlots(profile: MembershipScheduleProfile, r
                         groupLabel: group.label,
                         start: hour.start,
                         end: hour.end,
-                        defaultCapacity: hour.capacity,
-                        capacity: overrides[key] ?? hour.capacity,
+                        defaultCapacity: hour.capacity ?? null,
+                        capacity: hour.capacity === undefined ? null : overrides[key] ?? hour.capacity,
                     })
                 }
             }
