@@ -1,8 +1,8 @@
 import Link from "next/link"
 import { notFound, redirect } from "next/navigation"
 import { ArrowLeft, CalendarDays, UserRound } from "lucide-react"
-import { getCurrentUser, hasRole } from "@/lib/auth"
 import { prisma } from "@/lib/prisma"
+import { getScannerAccess } from "@/lib/scanner-access"
 
 export const dynamic = "force-dynamic"
 
@@ -29,13 +29,13 @@ export default async function StaffAttendanceDetailPage({
     params: Promise<{ ticketId: string }>
     searchParams: Promise<{ evento?: string }>
 }) {
-    const user = await getCurrentUser()
-    if (!user || !hasRole(user.role, "STAFF")) redirect("/")
+    const access = await getScannerAccess()
+    if (!access) redirect("/")
 
     const { ticketId } = await params
     const { evento } = await searchParams
     const ticket = await prisma.ticket.findUnique({
-        where: { id: ticketId },
+        where: { id: ticketId, event: access.eventFilter },
         select: {
             ticketCode: true,
             attendeeName: true,

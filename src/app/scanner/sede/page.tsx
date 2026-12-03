@@ -4,7 +4,7 @@ import { ArrowLeft } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { ABIO_EVENT_SUCURSALES, resolveAbioSucursalName } from "@/lib/abio-sucursales"
 import { isAcademyPresale } from "@/lib/academy-presales"
-import { getAcademyReportAccess } from "@/lib/academy-report-access"
+import { getScannerAccess } from "@/lib/scanner-access"
 import { getAcademyPlanInventoryReport } from "@/lib/membership-slot-inventory"
 import { prisma } from "@/lib/prisma"
 import { getEventActiveThreshold } from "@/lib/utils"
@@ -20,8 +20,8 @@ export default async function BranchReportPage({
 }: {
     searchParams: Promise<{ sede?: string; evento?: string }>
 }) {
-    const access = await getAcademyReportAccess()
-    if (!access) redirect("/scanner")
+    const access = await getScannerAccess()
+    if (!access || (access.role !== "ADMIN" && access.role !== "STAFF")) redirect("/scanner")
 
     const query = await searchParams
     const isAdmin = access.role === "ADMIN"

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { getCurrentUser, hasRole } from "@/lib/auth"
 import { getCurrentAcademyPresaleFilter } from "@/lib/academy-presales"
+import { getScannerAccess } from "@/lib/scanner-access"
 import {
     type ScanTicket,
     type MembershipDisplay,
@@ -30,9 +30,9 @@ export const runtime = "nodejs"
 
 export async function POST(request: NextRequest) {
     try {
-        const user = await getCurrentUser()
+        const access = await getScannerAccess()
 
-        if (!user || !hasRole(user.role, "STAFF")) {
+        if (!access) {
             return NextResponse.json(
                 { success: false, error: "No autorizado" },
                 { status: 401 }
@@ -64,7 +64,11 @@ export async function POST(request: NextRequest) {
         const documentMatch = isFullDni ? { equals: query } : { contains: query }
         const tickets = await prisma.ticket.findMany({
             where: {
-                ...(allPresales ? { event: getCurrentAcademyPresaleFilter() } : { eventId }),
+                ...(allPresales ? {} : { eventId }),
+                event: {
+                    ...access.eventFilter,
+                    ...(allPresales ? getCurrentAcademyPresaleFilter() : {}),
+                },
                 status: "ACTIVE",
                 OR: [
                     { attendeeDni: documentMatch },

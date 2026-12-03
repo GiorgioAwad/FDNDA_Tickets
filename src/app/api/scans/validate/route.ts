@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { getCurrentUser, hasRole } from "@/lib/auth"
+import { canScanEvent, getScannerAccess } from "@/lib/scanner-access"
 import { parseQRPayload, verifySignature, getTodayDateString, getLimaTime, formatDateUTC } from "@/lib/qr"
 import { resolveQRToken } from "@/lib/qr-token"
 import { looksLikeQRToken } from "@/lib/qr-token-format"
@@ -52,13 +52,10 @@ const SCHEDULED_MEMBERSHIP_MAX_DAILY_SCANS = 2
 
 // Prewarms this route and its database connection before the first scan.
 export async function GET() {
-    const user = await getCurrentUser()
-    if (!user || !hasRole(user.role, "STAFF")) {
-        return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
-    }
-
     try {
-        await prisma.$queryRaw`SELECT 1`
+        if (!(await getScannerAccess())) {
+            return NextResponse.json({ success: false, error: "No autorizado" }, { status: 401 })
+        }
         return new NextResponse(null, {
             status: 204,
             headers: { "Cache-Control": "no-store" },
@@ -93,9 +90,9 @@ export async function POST(request: NextRequest) {
 
 async function handleValidate(request: NextRequest, mark: ScanTimeline) {
     try {
-        const user = await getCurrentUser()
+        const user = await getScannerAccess()
 
-        if (!user || !hasRole(user.role, "STAFF")) {
+        if (!user) {
             return NextResponse.json(
                 { success: false, error: "No autorizado" },
                 { status: 401 }
@@ -134,6 +131,15 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
             )
         }
 
+        if (!(await canScanEvent(user, eventId))) {
+            const rateLimitError = await enforceRateLimit()
+            if (rateLimitError) return rateLimitError
+            return NextResponse.json(
+                { success: false, valid: false, message: "Evento no disponible para tu cuenta." },
+                { status: 404 }
+            )
+        }
+
         const payload = looksLikeQRToken(qrData)
             ? await resolveQRToken(qrData)
             : parseQRPayload(qrData)
@@ -155,7 +161,7 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
         if (!verifySignature(payload)) {
             const rateLimitError = await enforceRateLimit()
             if (rateLimitError) return rateLimitError
-            await logScan(payload.ticketId, user.id, eventId, "INVALID", "Firma invalida")
+            if (!user.sucursalCode) await logScan(payload.ticketId, user.id, eventId, "INVALID", "Firma invalida")
             return NextResponse.json({
                 success: false,
                 valid: false,
@@ -165,7 +171,7 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
         }
 
         const ticketPromise = prisma.ticket.findUnique({
-            where: { id: payload.ticketId },
+            where: { id: payload.ticketId, event: user.eventFilter },
             include: {
                 event: true,
                 ticketType: true,
@@ -183,7 +189,7 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
         const ticket = ticketResult as ScanTicket | null
 
         if (!ticket) {
-            await logScan(payload.ticketId, user.id, eventId, "INVALID", "Ticket no existe")
+            if (!user.sucursalCode) await logScan(payload.ticketId, user.id, eventId, "INVALID", "Ticket no existe")
             return NextResponse.json({
                 success: false,
                 valid: false,

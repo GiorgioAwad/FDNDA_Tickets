@@ -81,21 +81,25 @@ interface UsersPageData {
 
 const PAGE_SIZE = 25
 
-function ReportBranchSelect({ id, value, onChange }: { id: string; value: string; onChange: (code: string) => void }) {
+function StaffBranchSelect({ id, value, onChange }: { id: string; value: string; onChange: (code: string) => void }) {
     return (
         <div className="space-y-2">
-            <label htmlFor={id} className="text-sm font-medium">Sede del reporte</label>
+            <label htmlFor={id} className="text-sm font-medium">Sede del staff</label>
             <select
                 id={id}
+                aria-describedby={`${id}-help`}
                 value={value}
                 onChange={(e) => onChange(e.target.value)}
                 className="h-10 w-full rounded-md border border-input bg-background px-3 text-sm"
             >
-                <option value="">Sin acceso a reportes de sede</option>
+                <option value="">Sin sede asignada</option>
                 {ABIO_EVENT_SUCURSALES.map((sede) => (
                     <option key={sede.code} value={sede.code}>{sede.name}</option>
                 ))}
             </select>
+            <p id={`${id}-help`} className="text-xs text-gray-600">
+                Con una sede asignada, el escáner, la asistencia manual y los reportes se limitan a esa sede.
+            </p>
         </div>
     )
 }
@@ -573,7 +577,7 @@ export default function UsuariosPage() {
                         </div>
 
                         <div className="mb-4 space-y-2">
-                            <ReportBranchSelect id="staff-report-sucursal" value={reportSucursal} onChange={setReportSucursal} />
+                            <StaffBranchSelect id="staff-report-sucursal" value={reportSucursal} onChange={setReportSucursal} />
                             {selectedUser.role === "STAFF" ? (
                                 <Button
                                     type="button"
@@ -689,7 +693,7 @@ export default function UsuariosPage() {
                                 </select>
                             </div>
                             {newInternalRole === "STAFF" && (
-                                <ReportBranchSelect id="new-staff-report-sucursal" value={newReportSucursal} onChange={setNewReportSucursal} />
+                                <StaffBranchSelect id="new-staff-report-sucursal" value={newReportSucursal} onChange={setNewReportSucursal} />
                             )}
                             <Button 
                                 type="submit" 

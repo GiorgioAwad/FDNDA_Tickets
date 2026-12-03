@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getCurrentUser, hasRole } from "@/lib/auth"
+import { getScannerAccess } from "@/lib/scanner-access"
 import {
     GOLD_MEMBERSHIP_GUEST_PASS_LIMIT,
     isGoldMembershipDisplay,
@@ -26,9 +26,9 @@ const membershipAccessMessage = (status: string): string => {
 
 export async function POST(request: NextRequest) {
     try {
-        const user = await getCurrentUser()
+        const access = await getScannerAccess()
 
-        if (!user || !hasRole(user.role, "STAFF")) {
+        if (!access) {
             return NextResponse.json(
                 { success: false, error: "No autorizado" },
                 { status: 401 }
@@ -47,7 +47,7 @@ export async function POST(request: NextRequest) {
         }
 
         const ticket = await prisma.ticket.findUnique({
-            where: { id: ticketId },
+            where: { id: ticketId, eventId, event: access.eventFilter },
             include: {
                 event: true,
                 ticketType: true,
@@ -57,7 +57,7 @@ export async function POST(request: NextRequest) {
             },
         })
 
-        if (!ticket || ticket.eventId !== eventId) {
+        if (!ticket) {
             return NextResponse.json(
                 { success: false, error: "Membresía no encontrada para este evento" },
                 { status: 404 }
@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
 
         const { registeredNumber, guestPasses } = await registerMembershipGuestPass(
             prisma.membershipGuestPass,
-            { ticketId: ticket.id, staffId: user.id, eventId, today }
+            { ticketId: ticket.id, staffId: access.id, eventId, today }
         )
 
         if (registeredNumber === null) {

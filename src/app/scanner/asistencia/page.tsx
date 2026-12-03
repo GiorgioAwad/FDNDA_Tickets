@@ -1,7 +1,7 @@
 import Link from "next/link"
 import { redirect } from "next/navigation"
 import { ArrowLeft } from "lucide-react"
-import { getCurrentUser, hasRole } from "@/lib/auth"
+import { getScannerAccess } from "@/lib/scanner-access"
 import { getAttendanceEvents } from "@/lib/attendance-events"
 import ManualAttendancePanel from "@/components/attendance/ManualAttendancePanel"
 
@@ -11,12 +11,10 @@ export const dynamic = "force-dynamic"
 // está restringido a ADMIN). Mismo panel compartido; los endpoints
 // /api/scans/search y /api/scans/lookup ya aceptan STAFF.
 export default async function ScannerAsistenciaPage() {
-    const user = await getCurrentUser()
-    if (!user || !hasRole(user.role, "STAFF")) {
-        redirect("/")
-    }
+    const access = await getScannerAccess()
+    if (!access) redirect("/")
 
-    const events = await getAttendanceEvents()
+    const events = await getAttendanceEvents(access.eventFilter)
 
     return (
         <div className="min-h-screen bg-gray-50 py-6 sm:py-8 px-4">

@@ -18,12 +18,20 @@ let authorized = true
 let limited = false
 let consumed = 0
 let tokenReads = 0
+let staffSucursalCode: string | null = null
 stubModule("@/lib/auth", {
     getCurrentUser: async () => authorized ? { id: "staff-1", role: "STAFF" } : null,
     hasRole: () => true,
 })
 stubModule("@/lib/rate-limit", { rateLimit: async () => ({ success: !limited }) })
 stubModule("@/lib/prisma", { prisma: {
+    user: { async findUnique() { return { role: "STAFF", staffReportSucursalCode: staffSucursalCode } } },
+    event: {
+        async findUnique({ where }: { where: { id: string; servilexSucursalCode?: string } }) {
+            const code = where.id === "event-1" ? "03" : "07"
+            return where.servilexSucursalCode === code ? { id: where.id } : null
+        },
+    },
     ticketQRToken: {
         async upsert({ create }: { create: QRTokenRecord }) { rows.set(create.tokenHash, create); return create },
         async findUnique({ where }: { where: { tokenHash: string } }) {
@@ -31,7 +39,12 @@ stubModule("@/lib/prisma", { prisma: {
             return rows.get(where.tokenHash) ?? null
         },
     },
-    ticket: { async findUnique() { return ticket } },
+    ticket: {
+        async findUnique({ where }: { where: { event?: { servilexSucursalCode?: string } } }) {
+            const code = where.event?.servilexSucursalCode
+            return code && code !== "03" ? null : ticket
+        },
+    },
     orderItem: { async findMany() { return [] } },
     scan: { async count() { return consumed }, async create() { return {} } },
     ticketDayEntitlement: {
@@ -56,6 +69,7 @@ function reset() {
     authorized = true
     limited = false
     tokenReads = 0
+    staffSucursalCode = null
     const today = getTodayDateString()
     ticket = {
         id: "ticket-1", orderId: "order-1", ticketTypeId: "type-1",
@@ -134,6 +148,21 @@ test("authorization and rate limiting apply to tokens", async () => {
     limited = true
     assert.equal((await scan(token)).response.status, 429)
     assert.equal(consumed, 0)
+})
+
+test("staff assigned to a branch can validate only tickets and scanner events of that branch", async () => {
+    reset()
+    const token = await issueQRToken(payload())
+    staffSucursalCode = "07"
+
+    assert.equal((await scan(token)).response.status, 404)
+    assert.equal(tokenReads, 0, "rejects a scanner outside the assigned branch before reading the token")
+    assert.equal((await scan(token, "other-event")).body.reason, "TICKET_NOT_FOUND")
+    assert.equal(consumed, 0)
+
+    staffSucursalCode = "03"
+    assert.equal((await scan(token)).body.reason, "VALID")
+    assert.equal(consumed, 1)
 })
 
 test("cached clients cannot send tokens to unsigned manual lookup", async () => {

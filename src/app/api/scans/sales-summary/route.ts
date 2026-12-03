@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { getCurrentUser, hasRole } from "@/lib/auth"
+import { getScannerAccess } from "@/lib/scanner-access"
 
 export const runtime = "nodejs"
 export const dynamic = "force-dynamic"
@@ -12,8 +12,8 @@ export const dynamic = "force-dynamic"
  * Para el resto, se usa el contador del tipo de entrada.
  */
 export async function GET(request: NextRequest) {
-    const user = await getCurrentUser()
-    if (!user || !hasRole(user.role, "STAFF")) {
+    const access = await getScannerAccess()
+    if (!access) {
         return NextResponse.json({ error: "No autorizado" }, { status: 401 })
     }
 
@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
     }
 
     const event = await prisma.event.findUnique({
-        where: { id: eventId },
+        where: { ...access.eventFilter, id: eventId },
         select: { id: true, title: true, category: true },
     })
     if (!event) {

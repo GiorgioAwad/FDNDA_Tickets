@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
-import { getCurrentUser, hasRole } from "@/lib/auth"
+import { canScanEvent, getScannerAccess } from "@/lib/scanner-access"
 import { looksLikeQRToken } from "@/lib/qr-token-format"
 import { formatDateUTC, getTodayDateString } from "@/lib/qr"
 import { getShiftOptionsForDate, normalizeShiftLabel, parseTicketScheduleConfig } from "@/lib/ticket-schedule"
@@ -189,9 +189,9 @@ function parseLookupCandidates(
 
 export async function POST(request: NextRequest) {
     try {
-        const user = await getCurrentUser()
+        const user = await getScannerAccess()
 
-        if (!user || !hasRole(user.role, "STAFF")) {
+        if (!user) {
             return NextResponse.json(
                 { success: false, error: "No autorizado" },
                 { status: 401 }
@@ -202,7 +202,7 @@ export async function POST(request: NextRequest) {
         const ticketCodeInput = typeof body.ticketCode === "string" ? body.ticketCode : undefined
         const ticketIdInput = typeof body.ticketId === "string" ? body.ticketId : undefined
         const rawInput = typeof body.rawInput === "string" ? body.rawInput : undefined
-        const eventId = body.eventId as string | undefined
+        const eventId = typeof body.eventId === "string" ? body.eventId.trim() : ""
         const currentShift = normalizeShiftLabel(body.currentShift)
         // Forzado de ingreso de emergencia (Staff/Admin): omite la validación
         // estricta de día/turno para piscina libre. Queda registrado en el scan.
@@ -212,6 +212,13 @@ export async function POST(request: NextRequest) {
             return NextResponse.json(
                 { success: false, error: "Datos incompletos" },
                 { status: 400 }
+            )
+        }
+
+        if (!(await canScanEvent(user, eventId))) {
+            return NextResponse.json(
+                { success: false, valid: false, message: "Evento no disponible para tu cuenta." },
+                { status: 404 }
             )
         }
 
@@ -244,6 +251,7 @@ export async function POST(request: NextRequest) {
         const ticket = await prisma.ticket.findFirst({
             where: {
                 OR: whereConditions,
+                event: user.eventFilter,
             },
             include: {
                 event: true,
