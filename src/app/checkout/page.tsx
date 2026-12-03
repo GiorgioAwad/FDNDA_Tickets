@@ -18,6 +18,7 @@ import {
 } from "@/lib/ticket-schedule"
 import {
     validateMembershipStartDate,
+    getSummerCheckoutValidityText,
     isSummerMembership,
     resolveMembershipStartSetup,
     type MembershipStartConfig,
@@ -51,7 +52,10 @@ type AppliedDiscount = {
 }
 
 type EventCategory = "EVENTO" | "PISCINA_LIBRE" | "ACADEMIA"
-type CheckoutMembershipConfig = MembershipStartConfig & { summerMembershipLastDay: string | null }
+type CheckoutMembershipConfig = MembershipStartConfig & {
+    summerMembershipLastDay: string | null
+    summerCheckoutValidityText: string | null
+}
 
 export default function CheckoutPage() {
     const router = useRouter()
@@ -398,6 +402,7 @@ export default function CheckoutPage() {
                             min: toDay(data?.membershipStartMin),
                             max: toDay(data?.membershipStartMax),
                             summerMembershipLastDay: toDay(data?.summerMembershipLastDay),
+                            summerCheckoutValidityText: data?.summerCheckoutValidityText ?? null,
                         }
                     } catch {
                         // best-effort: si falla, queda en modo default
@@ -1227,9 +1232,7 @@ export default function CheckoutPage() {
 
                                                         // Fecha fija: aviso de solo lectura (todos inician ese día).
                                                         if (setup.mode === "fixed") {
-                                                            const summerNote = membershipStartConfigById[item.eventId]?.summerMembershipLastDay
-                                                                ? "Pago único por enero y febrero de 2027."
-                                                                : "Pago único por enero y febrero de 2027. Vigencia hasta el 28 de febrero."
+                                                            const validityText = getSummerCheckoutValidityText(membershipStartConfigById[item.eventId])
                                                             return (
                                                                 <div className="rounded-md border border-dashed border-emerald-200 bg-emerald-50 px-3 py-3">
                                                                     <p className="text-xs font-medium text-emerald-800">
@@ -1238,9 +1241,9 @@ export default function CheckoutPage() {
                                                                     <p className="mt-1 text-sm font-semibold text-emerald-900">
                                                                         {formatDate(setup.fixed, { dateStyle: "long" })}
                                                                     </p>
-                                                                    <p className="mt-1 text-[11px] text-emerald-700">
+                                                                    <p className="mt-1 break-words text-[11px] text-emerald-700">
                                                                         {isSummerMembership(item.membershipScheduleKey)
-                                                                            ? summerNote
+                                                                            ? ["Pago único por enero y febrero de 2027.", validityText].filter(Boolean).join(" ")
                                                                             : "Todas las membresías de este plan inician en esta fecha. No aplica en enero ni febrero."}
                                                                     </p>
                                                                 </div>

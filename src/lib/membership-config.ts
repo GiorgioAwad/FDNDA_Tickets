@@ -33,6 +33,15 @@ export const SUMMER_MEMBERSHIP_SCHEDULE_KEYS: readonly string[] = [
 export const isSummerMembership = (scheduleKey?: string | null): boolean =>
     Boolean(scheduleKey && (SUMMER_MEMBERSHIP_SCHEDULE_KEYS.includes(scheduleKey) || scheduleKey.startsWith("VERANO_")))
 
+export const SUMMER_CHECKOUT_VALIDITY_MAX_LENGTH = 160
+
+export function getSummerCheckoutValidityText(config?: {
+    summerCheckoutValidityText?: string | null
+    summerMembershipLastDay?: string | null
+} | null): string {
+    return config?.summerCheckoutValidityText ?? (config?.summerMembershipLastDay ? "" : "Vigencia hasta el 28 de febrero.")
+}
+
 /** Summer passes use consecutive calendar months, including January and February. */
 export const getMembershipBlackoutMonths = (scheduleKey?: string | null): readonly number[] =>
     isSummerMembership(scheduleKey) ? [] : MEMBERSHIP_BLACKOUT_MONTHS

@@ -7,7 +7,7 @@ import { AlertTriangle, ArrowLeft, CheckCircle2, CircleDashed, ExternalLink, Sea
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import { isSummerMembership } from "@/lib/membership-config"
+import { getSummerCheckoutValidityText, isSummerMembership, SUMMER_CHECKOUT_VALIDITY_MAX_LENGTH } from "@/lib/membership-config"
 
 interface TypeRow {
     id: string
@@ -31,6 +31,7 @@ interface EventRow {
     endDate: string
     membershipStartFixed: string | null
     summerMembershipLastDay?: string | null
+    summerCheckoutValidityText?: string | null
     servilexSucursalCode: string
     sucursalName?: string
     ticketTypes: TypeRow[]
@@ -110,6 +111,8 @@ export default function TemporadasPage() {
     const [newPrices, setNewPrices] = useState<Record<string, string>>({})
     const [summerLastDay, setSummerLastDay] = useState("")
     const [summerLastDayReason, setSummerLastDayReason] = useState("")
+    const [checkoutValidityDraft, setCheckoutValidityDraft] = useState<string | null>(null)
+    const [checkoutValidityFeedback, setCheckoutValidityFeedback] = useState<{ ok: boolean; text: string } | null>(null)
     const [withoutAbioReason, setWithoutAbioReason] = useState("")
 
     const loadEvents = useCallback(async (q: string) => {
@@ -139,6 +142,8 @@ export default function TemporadasPage() {
         setNewPrices(Object.fromEntries(event.ticketTypes.map((t) => [t.id, String(t.price)])))
         setSummerLastDay(dateOnly(event.summerMembershipLastDay))
         setSummerLastDayReason("")
+        setCheckoutValidityDraft(null)
+        setCheckoutValidityFeedback(null)
     }, [])
 
     function chooseBase(event: EventRow) {
@@ -259,6 +264,31 @@ export default function TemporadasPage() {
         }
     }
 
+    async function saveCheckoutValidity() {
+        if (!target || checkoutValidityDraft === null) return
+        setBusy(true)
+        setCheckoutValidityFeedback(null)
+        try {
+            const payload = await postJson(`/api/admin/seasons/${target.id}`, {
+                action: "SUMMER_CHECKOUT_VALIDITY",
+                text: checkoutValidityDraft,
+                previousText: target.summerCheckoutValidityText ?? null,
+            })
+            if (!payload.success) {
+                setCheckoutValidityFeedback({ ok: false, text: payload.error ?? "No se pudo guardar el aviso." })
+                return
+            }
+            const text: string = payload.data.summerCheckoutValidityText
+            setTarget((current) => current?.id === target.id ? { ...current, summerCheckoutValidityText: text } : current)
+            setCheckoutValidityDraft(null)
+            setCheckoutValidityFeedback({ ok: true, text: text ? "Texto del checkout actualizado." : "Aviso de vigencia oculto en el checkout." })
+        } catch {
+            setCheckoutValidityFeedback({ ok: false, text: "No se pudo guardar el aviso. Intenta de nuevo." })
+        } finally {
+            setBusy(false)
+        }
+    }
+
     async function publish(next: boolean) {
         if (!target) return
         setBusy(true)
@@ -274,6 +304,8 @@ export default function TemporadasPage() {
     }
 
     const membershipTypes = useMemo(() => target?.ticketTypes.filter((t) => t.membershipScheduleKey) ?? [], [target])
+    const hasFixedSummerPlan = target?.category === "ACADEMIA" && Boolean(target.membershipStartFixed) &&
+        membershipTypes.some((type) => isSummerMembership(type.membershipScheduleKey))
 
     return (
         <div className="space-y-6">
@@ -547,8 +579,7 @@ export default function TemporadasPage() {
                             </Button>
                         </div>
 
-                        {target.category === "ACADEMIA" && target.membershipStartFixed &&
-                            membershipTypes.some((type) => isSummerMembership(type.membershipScheduleKey)) ? (
+                        {hasFixedSummerPlan ? (
                             <section className="space-y-3 rounded-lg border border-slate-200 p-3" aria-labelledby="summer-close-title">
                                 <h3 id="summer-close-title" className="text-sm font-medium text-slate-800">Cierre de clases de verano</h3>
                                 <p id="summer-close-help" className="text-sm text-slate-600">
@@ -588,6 +619,37 @@ export default function TemporadasPage() {
                                     Guardar cierre de verano
                                 </Button>
                             </section>
+                        ) : null}
+
+                        {hasFixedSummerPlan ? (
+                            <div className="space-y-2 rounded-lg border border-slate-200 p-3">
+                                <label htmlFor="summer-checkout-validity" className="block text-sm font-medium text-slate-800">
+                                    Texto de vigencia en el checkout
+                                </label>
+                                <p id="summer-checkout-validity-help" className="text-sm text-slate-600">
+                                    Se muestra junto al aviso de pago único. Déjalo vacío para ocultarlo.
+                                </p>
+                                <Input
+                                    id="summer-checkout-validity"
+                                    aria-describedby="summer-checkout-validity-help"
+                                    value={checkoutValidityDraft ?? getSummerCheckoutValidityText(target)}
+                                    onChange={(e) => {
+                                        setCheckoutValidityDraft(e.target.value)
+                                        setCheckoutValidityFeedback(null)
+                                    }}
+                                    maxLength={SUMMER_CHECKOUT_VALIDITY_MAX_LENGTH}
+                                    disabled={busy}
+                                />
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    disabled={busy || checkoutValidityDraft === null || checkoutValidityDraft.trim() === target.summerCheckoutValidityText}
+                                    onClick={() => void saveCheckoutValidity()}
+                                >
+                                    Guardar texto del checkout
+                                </Button>
+                                <Feedback state={checkoutValidityFeedback} />
+                            </div>
                         ) : null}
 
                         {!target.isPublished && readiness && !readiness.ready ? (

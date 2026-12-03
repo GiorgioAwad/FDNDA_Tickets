@@ -1,6 +1,6 @@
 import test from "node:test"
 import assert from "node:assert/strict"
-import { getMembershipBlackoutMonths, isSummerMembership, SUMMER_2027_2X_SCHEDULE_KEY, SUMMER_2027_3X_SCHEDULE_KEY } from "@/lib/membership-config"
+import { getMembershipBlackoutMonths, getSummerCheckoutValidityText, isSummerMembership, SUMMER_2027_2X_SCHEDULE_KEY, SUMMER_2027_3X_SCHEDULE_KEY } from "@/lib/membership-config"
 import { getMembershipScheduleProfile, matchMembershipSession, validateMembershipScheduleSelection } from "@/lib/membership-schedule"
 import { assertMembershipSlotCapacity, listMembershipLimitedSlots, maxMembershipStudents, membershipSlotKey } from "@/lib/membership-slot-capacity"
 
@@ -14,6 +14,15 @@ const EXCEL: Record<string, Record<string, number>> = {
 const MAX_3X: Record<string, number> = { "01": 50 + 6 + 22, "03": 50 + 8 + 22, "04": 50 + 8 + 22 }
 // CDM: 6-7pm es de adultos (2026-11-27); VIDENA/VMT: desde las 7pm.
 const ADULT_STARTS = (sede: string) => Object.keys(EXCEL[sede]).filter(h => h < "08:00" || h >= (sede === "01" ? "18:00" : "19:00"))
+
+test("checkout de verano: el aviso editable y el vacío explícito tienen prioridad sobre el texto habitual", () => {
+    const summerMembershipLastDay = "2027-02-21"
+    assert.equal(getSummerCheckoutValidityText({ summerCheckoutValidityText: null }), "Vigencia hasta el 28 de febrero.")
+    assert.equal(getSummerCheckoutValidityText({ summerMembershipLastDay }), "")
+    assert.equal(getSummerCheckoutValidityText({ summerCheckoutValidityText: "" }), "")
+    const summerCheckoutValidityText = "Vigencia hasta el 21 de febrero."
+    assert.equal(getSummerCheckoutValidityText({ summerCheckoutValidityText, summerMembershipLastDay }), summerCheckoutValidityText)
+})
 
 for (const sede of ["01", "03", "04"]) {
     test(`preventas verano 2027 sede ${sede}: cupos del Excel, 50 alumnos por frecuencia, adultos 6-8am y desde 7pm`, () => {

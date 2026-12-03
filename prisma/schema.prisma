@@ -292,6 +292,8 @@ model Event {
   membershipStartMax      DateTime?         @db.Date
   // Último día inclusive de las membresías de verano de este evento.
   summerMembershipLastDay DateTime?         @db.Date
+  // Aviso de vigencia en el checkout de verano. Null usa el texto habitual; vacío lo oculta.
+  summerCheckoutValidityText String?
   // Cierre extraordinario programado para todas las membresías de este evento.
   // A diferencia del congelamiento voluntario individual, puede abarcar varios meses.
   membershipFreezeStart   DateTime?         @db.Date

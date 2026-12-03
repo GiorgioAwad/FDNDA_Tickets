@@ -6,7 +6,7 @@ import { logAdminAction } from "@/lib/admin-action-log"
 import { getCurrentUser } from "@/lib/auth"
 import { onEventUpdated } from "@/lib/cached-queries"
 import { isValidDateKey } from "@/lib/event-duplication-schedule"
-import { isSummerMembership } from "@/lib/membership-config"
+import { isSummerMembership, SUMMER_CHECKOUT_VALIDITY_MAX_LENGTH } from "@/lib/membership-config"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 import { prisma } from "@/lib/prisma"
 import { formatDateUTC } from "@/lib/qr"
@@ -47,6 +47,7 @@ export async function GET(_request: NextRequest, { params }: { params: Promise<{
                 endDate: true,
                 membershipStartFixed: true,
                 summerMembershipLastDay: true,
+                summerCheckoutValidityText: true,
                 ticketTypes: {
                     orderBy: { sortOrder: "asc" },
                     select: {
@@ -79,6 +80,7 @@ type Body =
     | { action: "ABIO"; services: Record<string, string>; pool?: string | null; serviceStartDate?: string | null; preview?: boolean }
     | { action: "PRICES"; prices: Record<string, number>; updateTexts?: boolean; reason?: string }
     | { action: "SUMMER_LAST_DAY"; lastDay: string | null; previousLastDay: string | null; reason: string }
+    | { action: "SUMMER_CHECKOUT_VALIDITY"; text: string; previousText: string | null }
     | { action: "PUBLISH"; publish: boolean; withoutAbioReason?: string }
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ eventId: string }> }) {
@@ -188,6 +190,58 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
             }
             await onEventUpdated(eventId)
             return NextResponse.json({ success: true, data: { summerMembershipLastDay: lastDay } })
+        }
+
+        if (body.action === "SUMMER_CHECKOUT_VALIDITY") {
+            const { previousText } = body
+            const text = typeof body.text === "string" ? body.text.trim() : null
+            if (text === null || text.length > SUMMER_CHECKOUT_VALIDITY_MAX_LENGTH) {
+                return NextResponse.json({ success: false, error: `Escribe un texto de hasta ${SUMMER_CHECKOUT_VALIDITY_MAX_LENGTH} caracteres o deja el campo vacío.` }, { status: 400 })
+            }
+
+            const event = await prisma.event.findUnique({
+                where: { id: eventId },
+                select: {
+                    category: true,
+                    membershipStartFixed: true,
+                    summerCheckoutValidityText: true,
+                    ticketTypes: {
+                        where: { membershipDurationMonths: { gt: 0 }, monthlyClassLimit: { gt: 0 } },
+                        select: { membershipScheduleKey: true },
+                    },
+                },
+            })
+            if (!event) return NextResponse.json({ success: false, error: "No se encontró el evento." }, { status: 404 })
+            if (event.category !== "ACADEMIA" || !event.membershipStartFixed ||
+                !event.ticketTypes.some((plan) => isSummerMembership(plan.membershipScheduleKey))) {
+                return NextResponse.json({ success: false, error: "Elige una temporada de verano con fecha de inicio fija." }, { status: 400 })
+            }
+
+            const before = event.summerCheckoutValidityText
+            if (before !== text) {
+                const changed = previousText === before && await prisma.$transaction(async (tx) => {
+                    const result = await tx.event.updateMany({
+                        where: { id: eventId, summerCheckoutValidityText: before },
+                        data: { summerCheckoutValidityText: text },
+                    })
+                    if (result.count === 0) return false
+                    await tx.adminActionLog.create({
+                        data: {
+                            actorEmail: user.email,
+                            area: "TEMPORADA",
+                            action: "CAMBIAR_VIGENCIA_CHECKOUT_VERANO",
+                            targetId: eventId,
+                            summary: { before, after: text },
+                        },
+                    })
+                    return true
+                })
+                if (!changed) {
+                    return NextResponse.json({ success: false, error: "El aviso cambió mientras lo editabas. Vuelve a abrir la temporada para ver el texto guardado." }, { status: 409 })
+                }
+            }
+            await onEventUpdated(eventId)
+            return NextResponse.json({ success: true, data: { summerCheckoutValidityText: text } })
         }
 
         if (body.action === "PUBLISH") {
