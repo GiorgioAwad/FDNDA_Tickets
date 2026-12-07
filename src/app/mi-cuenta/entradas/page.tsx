@@ -8,11 +8,11 @@ import { TicketCardItem } from "@/components/tickets/TicketCardItem"
 import { formatDate, getEventActiveThreshold } from "@/lib/utils"
 import type { ScheduleSelection } from "@/lib/ticket-schedule"
 import { ticketUsesPurchasedDates } from "@/lib/ticket-date-policy"
+import { eventSiteNeedsReview } from "@/lib/ticket-site"
 import {
-    alignSelectionsToTicketDates,
     buildTicketDateGroupKey,
-    findTicketScheduleSelections,
     mergeGroupScheduleSelections,
+    resolveTicketSchedule,
 } from "@/lib/ticket-grouping"
 import { ArrowLeft, Sparkles, CheckCircle2 } from "lucide-react"
 
@@ -24,7 +24,7 @@ function formatScheduleLabel(selections: ScheduleSelection[]): string | null {
     const shiftLabels = Array.from(
         new Set(
             selections
-                .map((s) => (s.shift ?? "").replace(/\s*\(.*\)\s*$/, "").trim())
+                .map((s) => s.shift?.trim())
                 .filter(Boolean)
         )
     )
@@ -55,9 +55,7 @@ export default async function MyTicketsPage() {
     }
 
     const tickets = await prisma.ticket.findMany({
-        // Se consultan también las canceladas para conservar la posición original
-        // ticket/asistente; se eliminan después de reconstruir su fecha comprada.
-        where: { userId: user.id },
+        where: { userId: user.id, status: { not: "CANCELLED" } },
         include: {
             event: true,
             ticketType: true,
@@ -90,7 +88,7 @@ export default async function MyTicketsPage() {
     // evento (11:59pm hora Lima), no a las 7am como hacía new Date().
     const now = getEventActiveThreshold().getTime()
 
-    type EnrichedTicket = (typeof tickets)[number] & {
+    type EnrichedTicket = Omit<(typeof tickets)[number], "scheduleSelections"> & {
         scheduleKey: string
         scheduleLabel: string | null
         scheduleSelections: ScheduleSelection[]
@@ -98,46 +96,39 @@ export default async function MyTicketsPage() {
         used: boolean
     }
 
-    const ticketTypePositions = new Map<string, number>()
     const enriched: EnrichedTicket[] = tickets.map((ticket) => {
-        const positionKey = `${ticket.orderId}::${ticket.ticketTypeId}`
-        const attendeeIndex = ticketTypePositions.get(positionKey) ?? 0
-        ticketTypePositions.set(positionKey, attendeeIndex + 1)
-
         const attendees = ticket.order.orderItems
             .filter((item) => item.ticketTypeId === ticket.ticketTypeId)
             .flatMap((item) => Array.isArray(item.attendeeData) ? item.attendeeData : [])
-        const storedSelections = findTicketScheduleSelections({
+        const ticketDates = ticket.entitlements.map((entitlement) => entitlementDateKey(entitlement.date))
+        const { selections: storedSelections, needsReview } = resolveTicketSchedule({
+            storedSelections: ticket.scheduleSelections,
             attendees,
             attendeeName: ticket.attendeeName,
             attendeeDni: ticket.attendeeDni,
-            attendeeIndex,
+            ticketDates,
         })
-        const ticketDates = ticket.entitlements.map((entitlement) =>
-            entitlementDateKey(entitlement.date)
-        )
-        // Entitlements identify the exact dates issued to this ticket, while
-        // attendeeData contributes its selected turn. Only use them as a schedule
-        // when the purchase actually selected dates (or for piscina libre).
         const hasSpecificSchedule = ticketUsesPurchasedDates({
             eventCategory: ticket.event.category,
             isMembership: (ticket.ticketType.monthlyClassLimit ?? 0) > 0,
             scheduleSelections: storedSelections,
         })
-        const selections = hasSpecificSchedule
-            ? alignSelectionsToTicketDates(storedSelections, ticketDates)
+        const selections = hasSpecificSchedule && !needsReview
+            ? (storedSelections.length ? storedSelections : ticketDates.map((date) => ({ date, shift: null })))
             : []
         const scheduleKey = buildTicketDateGroupKey(selections)
 
         return {
             ...ticket,
             scheduleKey: scheduleKey ?? ticket.id,
-            scheduleLabel: formatScheduleLabel(selections),
+            scheduleLabel: needsReview && !ticket.ticketType.monthlyClassLimit
+                ? "Turno por confirmar"
+                : formatScheduleLabel(selections),
             scheduleSelections: selections,
             hasSpecificSchedule: scheduleKey !== null,
             used: ticket.scans.length > 0,
         }
-    }).filter((ticket) => ticket.status !== "CANCELLED")
+    })
 
     type TicketGroup = {
         key: string
@@ -205,7 +196,9 @@ export default async function MyTicketsPage() {
                 typeName={ticket.ticketType.name}
                 eventTitle={ticket.event.title}
                 eventStartDate={ticket.event.startDate}
-                eventVenue={ticket.event.venue}
+                eventVenue={ticket.ticketType.eventId !== ticket.eventId || eventSiteNeedsReview(ticket.event)
+                    ? "Sede por confirmar"
+                    : ticket.event.venue}
                 discipline={ticket.event.discipline}
                 bannerUrl={ticket.event.bannerUrl}
                 scheduleLabel={ticket.scheduleLabel}

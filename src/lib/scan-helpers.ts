@@ -47,6 +47,7 @@ export type ScanTicket = {
     attendeeDni: string | null
     status: "ACTIVE" | "CANCELLED" | "EXPIRED"
     eventId: string
+    scheduleSelections?: unknown
     // Fecha de inicio elegida por el comprador (membresías a término fijo).
     // null = legacy → se ancla a event.startDate.
     membershipStartDate?: Date | null
@@ -60,6 +61,9 @@ export type ScanTicket = {
     membershipFreeze?: MembershipFreezeRange | null
     event: {
         title: string
+        venue?: string
+        location?: string
+        servilexSucursalCode?: string
         startDate: Date
         endDate: Date
         category?: string
@@ -71,6 +75,7 @@ export type ScanTicket = {
         membershipBlackoutExceptions?: readonly string[] | null
     }
     ticketType: {
+        eventId?: string
         name: string
         isPackage: boolean
         packageDaysCount: number | null
@@ -789,7 +794,7 @@ export const isPackageLike = (ticket: ScanTicket): boolean => {
 /**
  * Generate entitlements for a ticket if missing
  */
-export const generateEntitlements = (ticket: ScanTicket): Date[] => {
+export const generateEntitlements = (ticket: ScanTicket, purchasedDates: string[] = []): Date[] => {
     // Membresías: el entitlement del día se crea al vuelo en el escaneo; nunca
     // se pre-genera el rango completo del evento.
     if (isMembershipTicket(ticket)) {
@@ -803,7 +808,7 @@ export const generateEntitlements = (ticket: ScanTicket): Date[] => {
         return []
     }
 
-    const explicitValidDates = extractTicketValidDates(ticket.ticketType.validDays)
+    const explicitValidDates = purchasedDates.length > 0 ? purchasedDates : extractTicketValidDates(ticket.ticketType.validDays)
     if (explicitValidDates.length > 0) {
         return explicitValidDates.map((date) => new Date(date))
     }

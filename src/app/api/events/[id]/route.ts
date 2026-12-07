@@ -5,6 +5,7 @@ import { getCurrentUser, hasRole } from "@/lib/auth"
 import { parseDateOnly } from "@/lib/utils"
 import { getCachedEventWithTicketTypes, onEventUpdated } from "@/lib/cached-queries"
 import { getAbioEventSucursalByCode } from "@/lib/abio-sucursales"
+import { eventSiteNeedsReview } from "@/lib/ticket-site"
 import { normalizeRichTextForDb } from "@/lib/sanitize-rich-text"
 import { EventCategory, EventVisibility } from "@prisma/client"
 export const runtime = "nodejs"
@@ -236,31 +237,71 @@ export async function PUT(
             )
         }
 
-        const event = await prisma.event.update({
-            where: { id },
-            data: {
-                title,
-                description: description !== undefined ? normalizeRichTextForDb(description) : undefined,
-                location,
-                venue: selectedSucursal ? selectedSucursal.name : venue,
-                servilexSucursalCode: selectedSucursal ? selectedSucursal.code : undefined,
-                startDate: parsedStartDate,
-                endDate: parsedEndDate,
-                mode: mode as "RANGE" | "DAYS" | undefined,
-                category: category || undefined,
-                advanceAmount: parsedAdvanceAmount,
-                academiaWeeklyFrequency: parsedAcademiaWeeklyFrequency,
-                isPublished,
-                visibility,
-                bannerUrl,
-                discipline,
-                ticketLayout: resolvedTicketLayout,
-                membershipStartFixed: parsedMembershipStartFixed,
-                membershipStartMin: parsedMembershipStartMin,
-                membershipStartMax: parsedMembershipStartMax,
-                ...tokenPatch,
-            },
+        const result = await prisma.$transaction(async (tx) => {
+            await tx.$queryRaw`SELECT "id" FROM "events" WHERE "id" = ${id} FOR UPDATE`
+            const current = await tx.event.findUnique({
+                where: { id },
+                select: { servilexSucursalCode: true, venue: true, location: true },
+            })
+            if (!current) return { error: "Evento no encontrado", status: 404 } as const
+
+            const changesSucursal = selectedSucursal && selectedSucursal.code !== current.servilexSucursalCode
+            // Enviar el mismo código en el formulario no debe renombrar la sede
+            // histórica de un evento al editar otros datos.
+            const nextVenue = changesSucursal ? selectedSucursal.name : selectedSucursal ? undefined : venue?.trim()
+            const changesVenue = nextVenue !== undefined && nextVenue !== current.venue
+            const changesLocation = location !== undefined && location !== current.location
+            if ((changesSucursal || changesVenue || changesLocation) && eventSiteNeedsReview({
+                venue: nextVenue ?? current.venue,
+                location: location ?? current.location,
+                servilexSucursalCode: selectedSucursal?.code ?? current.servilexSucursalCode,
+            })) {
+                return { error: "La sede o ubicación y su código ABIO corresponden a sedes distintas.", status: 400 } as const
+            }
+            if (changesSucursal || changesVenue) {
+                const [orderItem, ticket] = await Promise.all([
+                    tx.orderItem.findFirst({ where: { ticketType: { eventId: id } }, select: { id: true } }),
+                    tx.ticket.findFirst({ where: { eventId: id }, select: { id: true } }),
+                ])
+                if (orderItem || ticket) {
+                    return {
+                        error: "Este evento ya tiene órdenes o entradas emitidas. Usa el cambio de sede individual desde el carné cuando corresponda.",
+                        status: 409,
+                    } as const
+                }
+            }
+
+            const event = await tx.event.update({
+                where: { id },
+                data: {
+                    title,
+                    description: description !== undefined ? normalizeRichTextForDb(description) : undefined,
+                    location,
+                    venue: nextVenue,
+                    servilexSucursalCode: selectedSucursal ? selectedSucursal.code : undefined,
+                    startDate: parsedStartDate,
+                    endDate: parsedEndDate,
+                    mode: mode as "RANGE" | "DAYS" | undefined,
+                    category: category || undefined,
+                    advanceAmount: parsedAdvanceAmount,
+                    academiaWeeklyFrequency: parsedAcademiaWeeklyFrequency,
+                    isPublished,
+                    visibility,
+                    bannerUrl,
+                    discipline,
+                    ticketLayout: resolvedTicketLayout,
+                    membershipStartFixed: parsedMembershipStartFixed,
+                    membershipStartMin: parsedMembershipStartMin,
+                    membershipStartMax: parsedMembershipStartMax,
+                    ...tokenPatch,
+                },
+            })
+            return { event }
         })
+        if ("error" in result) {
+            return NextResponse.json({ success: false, error: result.error }, { status: result.status })
+        }
+        const { event } = result
 
         // Invalidar cache
         await onEventUpdated(id, event.slug)

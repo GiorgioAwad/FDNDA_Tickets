@@ -5,7 +5,10 @@ import { getCurrentUser } from "@/lib/auth"
 import { createQRPayload, generateQRDataURL, formatDateLocal, formatDateUTC, getTodayDateString } from "@/lib/qr"
 import { getDaysBetween, parseDateOnly } from "@/lib/utils"
 import { extractTicketValidDates, parseTicketScheduleConfig } from "@/lib/ticket-schedule"
-import { getExpectedShiftForDate, getTicketScheduleSelectionsForAttendee } from "@/lib/ticket-shift"
+import { getExpectedShiftForDate } from "@/lib/ticket-shift"
+import { getPurchasedTicketSchedule } from "@/lib/ticket-purchased-schedule"
+import { TICKET_SCHEDULE_REVIEW_MESSAGE } from "@/lib/ticket-grouping"
+import { eventSiteNeedsReview, TICKET_SITE_REVIEW_MESSAGE } from "@/lib/ticket-site"
 import { logTicketIssuance } from "@/lib/ticket-issuance-log"
 import {
     getPurchasedDateKeys,
@@ -156,6 +159,22 @@ export async function GET(
             )
         }
 
+        if (ticket.ticketType.eventId !== ticket.eventId || eventSiteNeedsReview(ticket.event)) {
+            await logTicketIssuance({
+                outcome: "NO_ENTITLEMENT",
+                reason: "La sede o el evento del carné no coinciden con la configuración de la entrada",
+                ticketId: ticket.id,
+                userId: ticket.userId,
+                eventId: ticket.eventId,
+                requestedDate: dateParam,
+                request,
+            })
+            return NextResponse.json({
+                success: false,
+                error: `${TICKET_SITE_REVIEW_MESSAGE} (${ticket.ticketCode})`,
+            }, { status: 409 })
+        }
+
         // ===== Bolsa de piscina libre: reservas + QR de la visita de hoy =====
         // La bolsa no usa entitlements; las visitas son PoolVisitReservation. El QR
         // solo es escaneable el día de la visita (piscina estricta), así que se emite
@@ -297,6 +316,24 @@ export async function GET(
         const isPiscina = ticket.event?.category === "PISCINA_LIBRE"
         const isMembership =
             ticket.ticketType.monthlyClassLimit != null && ticket.ticketType.monthlyClassLimit > 0
+        const { selections: scheduleSelections, needsReview } = isMembership
+            ? { selections: [], needsReview: false }
+            : await getPurchasedTicketSchedule(ticket)
+        if (needsReview) {
+            await logTicketIssuance({
+                outcome: "NO_ENTITLEMENT",
+                reason: "El pedido no identifica de forma inequívoca el turno de este carné",
+                ticketId: ticket.id,
+                userId: ticket.userId,
+                eventId: ticket.eventId,
+                requestedDate: dateParam,
+                request,
+            })
+            return NextResponse.json({
+                success: false,
+                error: `${TICKET_SCHEDULE_REVIEW_MESSAGE} (${ticket.ticketCode})`,
+            }, { status: 409 })
+        }
         let isPackageLike = Boolean(
             ticket.ticketType.isPackage || ticket.ticketType.packageDaysCount || nameMatch
         )
@@ -317,7 +354,8 @@ export async function GET(
 
         if (!isPackageLike && entitlements.length === 0 && ticket.event?.startDate && ticket.event?.endDate) {
             let validDays: Date[] = []
-            const explicitValidDates = extractTicketValidDates(ticket.ticketType.validDays)
+            const purchasedDates = getPurchasedDateKeys(scheduleSelections)
+            const explicitValidDates = purchasedDates.length ? purchasedDates : extractTicketValidDates(ticket.ticketType.validDays)
 
             if (explicitValidDates.length > 0) {
                 validDays = explicitValidDates.map((date) => new Date(date))
@@ -395,13 +433,6 @@ export async function GET(
             const fallbackDates = getDaysBetween(ticket.event.startDate, ticket.event.endDate)
             entitlementDates = fallbackDates.map((date) => date.toISOString().split("T")[0])
         }
-
-        const scheduleSelections = isMembership ? [] : await getTicketScheduleSelectionsForAttendee({
-            orderId: ticket.orderId,
-            ticketTypeId: ticket.ticketTypeId,
-            attendeeName: ticket.attendeeName,
-            attendeeDni: ticket.attendeeDni,
-        })
 
         const todayStr = getTodayDateString()
         // Verano: el cupo del mes son las clases reales de su horario (p. ej. 9 en
@@ -632,6 +663,7 @@ export async function GET(
                 scanCount,
                 scans: scans.map(s => ({ date: formatDateUTC(s.date), shift: s.shift })),
                 shifts: scheduleConfig.shifts,
+                shiftSlots: scheduleConfig.slots,
                 scheduleSelections,
                 qrDataUrl,
                 qrDate: dateStr,

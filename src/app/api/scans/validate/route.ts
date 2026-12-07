@@ -13,10 +13,14 @@ import {
 } from "@/lib/membership-schedule"
 import {
     getExpectedShiftForDate,
-    getTicketScheduleSelectionsForAttendee,
+    getMatchingShift,
+    matchesPurchasedShift,
     shiftsMatch,
 } from "@/lib/ticket-shift"
-import { canReassignToScanDate, ticketUsesPurchasedDates } from "@/lib/ticket-date-policy"
+import { getPurchasedTicketSchedule } from "@/lib/ticket-purchased-schedule"
+import { TICKET_SCHEDULE_REVIEW_MESSAGE } from "@/lib/ticket-grouping"
+import { eventSiteNeedsReview, TICKET_SITE_REVIEW_MESSAGE } from "@/lib/ticket-site"
+import { canReassignToScanDate, getPurchasedDateKeys, ticketUsesPurchasedDates } from "@/lib/ticket-date-policy"
 import {
     isPoolBagTicketType,
     getPoolBagCredits,
@@ -202,7 +206,48 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
         const clasesLabel = isPiscina ? "asistencias" : "clases"
         const scheduleConfig = parseTicketScheduleConfig(ticket.ticketType.validDays)
 
-        const validDays = generateEntitlements(ticket)
+        if (ticket.status !== "ACTIVE") {
+            await logScan(ticket.id, user.id, eventId, "EXPIRED", `Estado: ${ticket.status}`)
+            return NextResponse.json({
+                success: false,
+                valid: false,
+                reason: ticket.status === "CANCELLED" ? "CANCELLED" : "EXPIRED",
+                message: ticket.status === "CANCELLED" ? "Ticket cancelado" : "Ticket expirado",
+            })
+        }
+
+        if (ticket.eventId !== eventId || ticket.ticketType.eventId !== ticket.eventId) {
+            await logScan(ticket.id, user.id, eventId, "WRONG_EVENT", "Evento incorrecto")
+            return NextResponse.json({
+                success: false,
+                valid: false,
+                reason: "WRONG_EVENT",
+                message: "Este ticket es para otro evento",
+            })
+        }
+
+        if (eventSiteNeedsReview(ticket.event)) {
+            return NextResponse.json({
+                success: false,
+                valid: false,
+                reason: "WRONG_EVENT",
+                message: TICKET_SITE_REVIEW_MESSAGE,
+            })
+        }
+
+        const { selections: scheduleSelections, needsReview } = isMembershipTicket(ticket)
+            ? { selections: [], needsReview: false }
+            : await getPurchasedTicketSchedule(ticket)
+        if (needsReview && !override) {
+            return NextResponse.json({
+                success: false,
+                valid: false,
+                reason: "SCHEDULE_REVIEW",
+                message: TICKET_SCHEDULE_REVIEW_MESSAGE,
+            })
+        }
+
+        const validDays = generateEntitlements(ticket, getPurchasedDateKeys(scheduleSelections))
         if (validDays.length > 0) {
             await prisma.ticketDayEntitlement.createMany({
                 data: validDays.map((date) => ({
@@ -218,26 +263,6 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
                 orderBy: { date: "asc" },
             })
             mark("backfill")
-        }
-
-        if (ticket.status !== "ACTIVE") {
-            await logScan(ticket.id, user.id, eventId, "EXPIRED", `Estado: ${ticket.status}`)
-            return NextResponse.json({
-                success: false,
-                valid: false,
-                reason: ticket.status === "CANCELLED" ? "CANCELLED" : "EXPIRED",
-                message: ticket.status === "CANCELLED" ? "Ticket cancelado" : "Ticket expirado",
-            })
-        }
-
-        if (ticket.eventId !== eventId) {
-            await logScan(ticket.id, user.id, eventId, "WRONG_EVENT", "Evento incorrecto")
-            return NextResponse.json({
-                success: false,
-                valid: false,
-                reason: "WRONG_EVENT",
-                message: "Este ticket es para otro evento",
-            })
         }
 
         // Validación de fecha:
@@ -476,20 +501,11 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
 
         const strictDateSchedule = scheduleConfig.dates.length > 0
         const configuredShifts = getShiftOptionsForDate(scheduleConfig, today)
-        const requiresShiftSelection = scheduleConfig.requireShiftSelection && configuredShifts.length > 0
         const hasMultipleShifts = configuredShifts.length > 1
 
-        const [scheduleSelections, initialScanCount] = await Promise.all([
-            isMembershipTicket(ticket) ? Promise.resolve([]) : getTicketScheduleSelectionsForAttendee({
-                orderId: ticket.orderId,
-                ticketTypeId: ticket.ticketTypeId,
-                attendeeName: ticket.attendeeName,
-                attendeeDni: ticket.attendeeDni,
-            }),
-            prisma.scan.count({
-                where: { ticketId: ticket.id, result: "VALID" },
-            }),
-        ])
+        const initialScanCount = await prisma.scan.count({
+            where: { ticketId: ticket.id, result: "VALID" },
+        })
         mark("schedule")
         const usesPurchasedDates = ticketUsesPurchasedDates({
             eventCategory: ticket.event?.category,
@@ -497,14 +513,15 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
             scheduleSelections,
         })
         const expectedShift = getExpectedShiftForDate(scheduleSelections, today)
+        const requiresShiftSelection = Boolean(expectedShift)
+            || (scheduleConfig.requireShiftSelection && configuredShifts.length > 0)
         const qrShift = normalizeShiftLabel(payload.shift)
 
         // Para tickets por turno, el turno esperado viene de la compra.
         // Para full day, el turno es opcional, pero si se envia debe existir para el dia.
         // override (emergencia): se omite toda la validación de turno/hora.
-        if (!override) {
-        if (requiresShiftSelection) {
-            if (qrShift && expectedShift && !shiftsMatch(qrShift, expectedShift)) {
+        if (!override && requiresShiftSelection) {
+            if (qrShift && expectedShift && !matchesPurchasedShift(configuredShifts, expectedShift, qrShift)) {
                 await logScan(ticket.id, user.id, eventId, "INVALID", "Turno del QR no coincide")
                 return NextResponse.json({
                     success: false,
@@ -525,7 +542,7 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
                 })
             }
 
-            if (expectedShift && !shiftsMatch(currentShift, expectedShift)) {
+            if (expectedShift && !matchesPurchasedShift(configuredShifts, expectedShift, currentShift)) {
                 await logScan(
                     ticket.id,
                     user.id,
@@ -541,7 +558,7 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
                 })
             }
 
-            if (!configuredShifts.some((shiftOption) => shiftsMatch(shiftOption, currentShift))) {
+            if (!expectedShift && !getMatchingShift(configuredShifts, currentShift)) {
                 await logScan(ticket.id, user.id, eventId, "WRONG_DAY", `Turno no configurado: ${currentShift}`)
                 return NextResponse.json({
                     success: false,
@@ -550,10 +567,8 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
                     message: `Este turno no esta configurado para este dia.`,
                 })
             }
-        } else if (hasMultipleShifts && currentShift) {
-            const isValidShift = configuredShifts.some((shiftOption) =>
-                shiftsMatch(shiftOption, currentShift)
-            )
+        } else if (!override && hasMultipleShifts && currentShift) {
+            const isValidShift = getMatchingShift(configuredShifts, currentShift)
             if (!isValidShift) {
                 await logScan(ticket.id, user.id, eventId, "WRONG_DAY", `Turno no configurado: ${currentShift}`)
                 return NextResponse.json({
@@ -563,33 +578,6 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
                     message: `Este turno no esta configurado para este dia.`,
                 })
             }
-        } else if (expectedShift) {
-            if (!currentShift) {
-                return NextResponse.json({
-                    success: false,
-                    valid: false,
-                    reason: "SHIFT_REQUIRED",
-                    message: `Selecciona el turno actual (${expectedShift}) para validar este ticket.`,
-                })
-            }
-
-            if (!shiftsMatch(currentShift, expectedShift)) {
-                await logScan(
-                    ticket.id,
-                    user.id,
-                    eventId,
-                    "WRONG_DAY",
-                    `Turno incorrecto. Esperado: ${expectedShift}`
-                )
-                return NextResponse.json({
-                    success: false,
-                    valid: false,
-                    reason: "WRONG_SHIFT",
-                    isPiscina,
-                    message: `Este ticket es valido para el turno "${expectedShift}".`,
-                })
-            }
-        }
         }
 
         const nameMatch = ticket.ticketType.name.match(/(\d+)\s*clases?/i)

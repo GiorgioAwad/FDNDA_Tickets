@@ -13,8 +13,12 @@ import {
     matchesToday,
     membershipAllowsMultipleDailyScans,
     getMembershipMonthlyClassLimit,
+    isMembershipTicket,
 } from "@/lib/scan-helpers"
 import { getTodayDateString } from "@/lib/qr"
+import { getPurchasedTicketSchedule } from "@/lib/ticket-purchased-schedule"
+import { getPurchasedDateKeys } from "@/lib/ticket-date-policy"
+import { eventSiteNeedsReview } from "@/lib/ticket-site"
 import {
     buildMembershipGuestPassSummary,
     isGoldMembershipDisplay,
@@ -93,11 +97,16 @@ export async function POST(request: NextRequest) {
         const todayDate = new Date(`${today}T12:00:00Z`)
 
         const results = await Promise.all(
-            tickets.slice(0, SEARCH_LIMIT).map(async (ticket) => {
+            tickets.slice(0, SEARCH_LIMIT).filter((ticket) =>
+                ticket.ticketType.eventId === ticket.eventId && !eventSiteNeedsReview(ticket.event)
+            ).map(async (ticket) => {
                 const scanTicket = ticket as unknown as ScanTicket
 
                 // Generate entitlements if missing
-                const validDays = generateEntitlements(scanTicket)
+                const schedule = scanTicket.entitlements.length === 0 && !isMembershipTicket(scanTicket)
+                    ? await getPurchasedTicketSchedule(scanTicket)
+                    : { selections: [], needsReview: false }
+                const validDays = schedule.needsReview ? [] : generateEntitlements(scanTicket, getPurchasedDateKeys(schedule.selections))
                 if (validDays.length > 0) {
                     await prisma.ticketDayEntitlement.createMany({
                         data: validDays.map((date) => ({

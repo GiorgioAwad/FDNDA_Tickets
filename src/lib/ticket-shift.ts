@@ -1,133 +1,34 @@
-import { prisma } from "@/lib/prisma"
-import {
-    normalizeScheduleDate,
-    normalizeScheduleSelections,
-    normalizeShiftLabel,
-    type ScheduleSelection,
-} from "@/lib/ticket-schedule"
+import { normalizeScheduleDate, normalizeShiftLabel, type ScheduleSelection } from "@/lib/ticket-schedule"
 
-type StoredAttendeeData = {
-    name?: unknown
-    dni?: unknown
-    scheduleSelections?: unknown
-}
-
-type AttendeeScheduleCandidate = {
-    name: string
-    dni: string
-    selections: ScheduleSelection[]
-}
-
-const normalizeNameForMatch = (value: unknown): string => {
-    if (typeof value !== "string") return ""
-    return value.trim().toLowerCase().replace(/\s+/g, " ")
-}
-
-const normalizeDocumentForMatch = (value: unknown): string => {
-    if (typeof value !== "string") return ""
-    return value.trim().toUpperCase().replace(/\s+/g, "")
-}
-
-const toCandidate = (value: unknown): AttendeeScheduleCandidate | null => {
-    if (!value || typeof value !== "object") return null
-    const record = value as StoredAttendeeData
-    return {
-        name: normalizeNameForMatch(record.name),
-        dni: normalizeDocumentForMatch(record.dni),
-        selections: normalizeScheduleSelections(record.scheduleSelections),
-    }
-}
-
-const getCandidateScore = (
-    candidate: AttendeeScheduleCandidate,
-    targetName: string,
-    targetDni: string
-): number => {
-    const hasSelections = candidate.selections.length > 0
-    let score = hasSelections ? 1 : 0
-
-    const nameMatch = targetName.length > 0 && candidate.name === targetName
-    const dniMatch = targetDni.length > 0 && candidate.dni === targetDni
-
-    if (nameMatch) score += 2
-    if (dniMatch) score += 4
-    if (nameMatch && dniMatch) score += 10
-
-    return score
-}
-
-export async function getTicketScheduleSelectionsForAttendee(input: {
-    orderId: string
-    ticketTypeId: string
-    attendeeName?: string | null
-    attendeeDni?: string | null
-}): Promise<ScheduleSelection[]> {
-    const orderItems = await prisma.orderItem.findMany({
-        where: {
-            orderId: input.orderId,
-            ticketTypeId: input.ticketTypeId,
-        },
-        select: {
-            attendeeData: true,
-        },
-    })
-
-    const candidates: AttendeeScheduleCandidate[] = []
-    for (const item of orderItems) {
-        if (!Array.isArray(item.attendeeData)) continue
-
-        for (const attendee of item.attendeeData) {
-            const candidate = toCandidate(attendee)
-            if (candidate) {
-                candidates.push(candidate)
-            }
-        }
-    }
-
-    if (candidates.length === 0) return []
-
-    const targetName = normalizeNameForMatch(input.attendeeName)
-    const targetDni = normalizeDocumentForMatch(input.attendeeDni)
-
-    let bestCandidate = candidates[0]
-    let bestScore = getCandidateScore(bestCandidate, targetName, targetDni)
-
-    for (let i = 1; i < candidates.length; i++) {
-        const candidate = candidates[i]
-        const score = getCandidateScore(candidate, targetName, targetDni)
-        if (score > bestScore) {
-            bestCandidate = candidate
-            bestScore = score
-        }
-    }
-
-    if (bestCandidate.selections.length > 0) {
-        return bestCandidate.selections
-    }
-
-    const firstWithSelections = candidates.find((candidate) => candidate.selections.length > 0)
-    return firstWithSelections?.selections ?? []
-}
-
-export function getExpectedShiftForDate(
-    selections: ScheduleSelection[],
-    date: string
-): string | null {
+export function getExpectedShiftForDate(selections: ScheduleSelection[], date: string): string | null {
     const normalizedDate = normalizeScheduleDate(date)
     if (!normalizedDate) return null
+    return selections.find((selection) => selection.date === normalizedDate)?.shift ?? null
+}
 
-    const selected = selections.find((selection) => selection.date === normalizedDate)
-    return normalizeShiftLabel(selected?.shift)
+export function shortShiftLabel(shift: string): string {
+    return shift.replace(/\s*\(\d{1,2}:\d{2}\s*[-–]\s*\d{1,2}:\d{2}\)\s*$/, "").trim()
 }
 
 export function shiftsMatch(left: string | null | undefined, right: string | null | undefined): boolean {
-    const normalizedLeft = normalizeShiftLabel(left)?.toLowerCase() ?? null
-    const normalizedRight = normalizeShiftLabel(right)?.toLowerCase() ?? null
+    const a = normalizeShiftLabel(left)?.toLowerCase() ?? null
+    const b = normalizeShiftLabel(right)?.toLowerCase() ?? null
+    if (a === b) return true
+    // Compatibilidad con las etiquetas antiguas que omitían el rango de horas.
+    return Boolean(a && b && (shortShiftLabel(a) === b || shortShiftLabel(b) === a))
+}
 
-    if (!normalizedLeft && !normalizedRight) return true
-    if (normalizedLeft === normalizedRight) return true
+export function getMatchingShift(options: string[], selected: string | null | undefined): string | null {
+    const key = normalizeShiftLabel(selected)?.toLowerCase()
+    if (!key) return null
+    const exact = options.find((option) => normalizeShiftLabel(option)?.toLowerCase() === key)
+    if (exact) return exact
+    const matches = options.filter((option) => shiftsMatch(option, selected))
+    return matches.length === 1 ? matches[0] : null
+}
 
-    const compactLeft = normalizedLeft?.replace(/\s*\(.*\)\s*$/, "").trim() ?? null
-    const compactRight = normalizedRight?.replace(/\s*\(.*\)\s*$/, "").trim() ?? null
-    return compactLeft !== null && compactLeft === compactRight
+export function matchesPurchasedShift(options: string[], expected: string, selected: string): boolean {
+    const canonicalExpected = getMatchingShift(options, expected) ?? expected
+    const possibleShifts = Array.from(new Set([...options, canonicalExpected]))
+    return getMatchingShift(possibleShifts, selected) === canonicalExpected
 }

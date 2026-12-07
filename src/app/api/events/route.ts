@@ -5,6 +5,7 @@ import { getCurrentUser, hasRole } from "@/lib/auth"
 import { parseDateOnly } from "@/lib/utils"
 import { getCachedPublishedEvents } from "@/lib/cached-queries"
 import { getAbioEventSucursalByCode, getDefaultAbioEventSucursal } from "@/lib/abio-sucursales"
+import { eventSiteNeedsReview } from "@/lib/ticket-site"
 import { normalizeRichTextForDb } from "@/lib/sanitize-rich-text"
 import slugify from "slugify"
 import { EventCategory, EventVisibility, EventTicketLayout, Prisma } from "@prisma/client"
@@ -182,6 +183,12 @@ export async function POST(request: NextRequest) {
             )
         }
         const resolvedSucursal = selectedSucursal || getDefaultAbioEventSucursal()
+        if (eventSiteNeedsReview({ servilexSucursalCode: resolvedSucursal.code, location })) {
+            return NextResponse.json(
+                { success: false, error: "La ubicación y el código ABIO corresponden a sedes distintas." },
+                { status: 400 }
+            )
+        }
 
         if (!Number.isFinite(parsedAdvanceAmount) || parsedAdvanceAmount < 0) {
             return NextResponse.json(

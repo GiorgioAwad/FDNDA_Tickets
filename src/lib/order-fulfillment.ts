@@ -20,6 +20,7 @@ import {
 } from "@/lib/ticket-date-capacity"
 import { Prisma, type InvoiceStatus } from "@prisma/client"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
+import { normalizeScheduleSelections } from "@/lib/ticket-schedule"
 
 export interface FulfillOrderResult {
     success: boolean
@@ -642,6 +643,9 @@ export async function fulfillPaidOrder({
                         ticketCode,
                         attendeeName: attendeeFullName,
                         attendeeDni: attendee.dni || undefined,
+                        scheduleSelections: normalizeScheduleSelections(attendee.scheduleSelections).map(
+                            ({ date, shift }) => ({ date, shift })
+                        ),
                         membershipStartDate,
                         membershipSchedule: membershipSchedule
                             ? (membershipSchedule as unknown as Prisma.InputJsonValue)

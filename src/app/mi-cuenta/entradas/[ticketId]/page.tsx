@@ -7,6 +7,8 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { formatDate } from "@/lib/utils"
 import { PoolBagCarnet, type PoolBagTicket } from "@/components/tickets/PoolBagCarnet"
+import { getShiftOptionsForDate, type TicketScheduleSlot } from "@/lib/ticket-schedule"
+import { getMatchingShift } from "@/lib/ticket-shift"
 import {
     parseMembershipScheduleSelection,
     formatSlotLabel,
@@ -29,6 +31,7 @@ interface TicketDetail {
         startDate: string
         endDate: string
         venue: string
+        servilexSucursalCode: string
         location: string
         category?: string
     }
@@ -105,6 +108,7 @@ interface TicketDetail {
     scanCount?: number
     scans?: { date: string; shift: string | null }[]
     shifts?: string[]
+    shiftSlots?: TicketScheduleSlot[]
     scheduleSelections?: { date: string; shift: string | null }[]
     qrDataUrl: string
     qrDate: string
@@ -182,10 +186,6 @@ const formatDateKey = (value: Date | string) => {
     return `${year}-${month}-${day}`
 }
 
-const shortShiftLabel = (shift: string) => {
-    return shift.replace(/\s*\(.*\)$/, "")
-}
-
 const formatMonthLabel = (month: string) => {
     if (!/^\d{4}-\d{2}$/.test(month)) return month
     return formatDate(`${month}-01`, { month: "long", year: "numeric" })
@@ -211,10 +211,12 @@ export default function TicketDetailPage() {
     const loadTicket = useCallback(async () => {
         try {
             const response = await fetch(`/api/tickets/${params.ticketId}`, { cache: "no-store" })
-            if (!response.ok) {
-                throw new Error("Error al cargar el ticket")
-            }
             const data = await response.json()
+            if (!response.ok) {
+                setError(typeof data.error === "string" ? data.error : "No se pudo cargar el ticket")
+                return
+            }
+            setError("")
             setTicket(data.data)
             setFreezeMonth(data.data?.membershipFreeze?.availableMonths?.[0]?.month ?? "")
         } catch (err) {
@@ -316,8 +318,7 @@ export default function TicketDetailPage() {
         isMembership && ticket.membershipAttendance != null && ticket.membershipAttendance.periodStart == null
     const membershipFrozen = ticket.membershipFreeze?.accessStatus === "FROZEN"
     const currentFreeze = ticket.membershipFreeze?.current ?? ticket.membershipFreeze?.applied ?? null
-    const venueText = `${ticket.event?.venue ?? ""} ${ticket.event?.location ?? ""} ${ticket.event?.title ?? ""}`.toLowerCase()
-    const isVidenaMembership = isMembership && venueText.includes("videna")
+    const isVidenaMembership = isMembership && ticket.event.servilexSucursalCode === "03"
     let isPackageLike = Boolean(
         ticket.ticketType.isPackage || ticket.ticketType.packageDaysCount || classCount
     )
@@ -344,128 +345,59 @@ export default function TicketDetailPage() {
     const scanUsedCount = ticket.scanCount ?? 0
     const effectiveUsedCount = Math.max(usedCount, scanUsedCount)
 
-    // Multi-shift support
-    const shifts = ticket.shifts || []
-    const selectedQrShift = ticket.qrShift || null
-    const hasMultipleShifts = shifts.length > 1 && !selectedQrShift
-    const scans = ticket.scans || []
-    const scheduleSelections = isMembership ? [] : (ticket.scheduleSelections || []).filter((sel) => sel.date)
-    const hasShiftSelections = scheduleSelections.some((sel) => sel.shift)
+    const shifts = ticket.shifts ?? []
+    const scans = ticket.scans ?? []
+    const scheduleSelections = isMembership ? [] : (ticket.scheduleSelections ?? [])
+    const hasShiftSelections = scheduleSelections.some((selection) => selection.shift)
     const usesPurchasedDate = !isMembership && (isPiscina || scheduleSelections.length > 0)
-    // Días concretos que el comprador eligió (entrada full-day / fecha comprada).
-    // Cuando existen, el carnet debe limitarse a esos días en vez del rango completo
-    // del evento, incluso si la selección no trae turno (full-day = todos los turnos del día).
-    const purchasedDateKeys = !isPiscina && scheduleSelections.length > 0
-        ? Array.from(new Set(scheduleSelections.map((sel) => sel.date))).sort((a, b) => a.localeCompare(b))
+    const purchasedDateKeys = !isPiscina
+        ? [...new Set(scheduleSelections.map(({ date }) => date))].sort()
         : []
-
-    // Match a scan's shift against a configured shift (flexible matching)
-    const shiftMatchesConfig = (scanShift: string | null, configuredShift: string): boolean => {
-        if (!scanShift) return false
-        const a = scanShift.trim().toLowerCase()
-        const b = configuredShift.trim().toLowerCase()
-        if (a === b) return true
-        // Compare short labels (without time range)
-        return shortShiftLabel(scanShift).trim().toLowerCase() === shortShiftLabel(configuredShift).trim().toLowerCase()
-    }
+    const shiftConfig = { dates: [], shifts, slots: ticket.shiftSlots, requireShiftSelection: false }
 
     let totalCount: number
     let displayEntitlements: { date: string; status: "AVAILABLE" | "USED"; usedAt: string | null; label?: string; shiftLabel?: string }[]
     let usedDisplayCount: number
 
-    if (selectedQrShift && !isPackageLike) {
-        totalCount = Math.max(entitlements.length, 1)
-        const selectedShiftEntitlements = entitlements.length > 0
-            ? entitlements
-            : [{
-                date: ticket.qrDate,
-                status: "AVAILABLE" as const,
-                usedAt: null,
-            }]
-        displayEntitlements = selectedShiftEntitlements.map((entitlement, index) => ({
-            date: entitlement.date,
-            status: entitlement.status,
-            usedAt: entitlement.usedAt,
-            label: `Entrada ${index + 1}`,
-            shiftLabel: shortShiftLabel(selectedQrShift),
-        }))
-        usedDisplayCount = displayEntitlements.filter((item) => item.status === "USED").length
-    } else if (hasShiftSelections && (isPackageLike || hasMultipleShifts)) {
-        // Render strictly from the buyer's actual selections (date + shift pairs).
-        // Avoids painting unselected shifts when the buyer only picked one per day.
-        const sortedSelections = [...scheduleSelections].sort((a, b) => {
-            if (a.date !== b.date) return a.date.localeCompare(b.date)
-            return (a.shift ?? "").localeCompare(b.shift ?? "")
-        })
-        const uniqueDayKeys = Array.from(new Set(sortedSelections.map((sel) => sel.date)))
-        const dayIndexByKey = new Map(uniqueDayKeys.map((key, index) => [key, index]))
-
-        // Track which (date, shiftIdx-in-selections) is consumed by scans
-        const usedSlots = new Set<number>()
-        const remainingByDate = new Map<string, number[]>()
-        sortedSelections.forEach((sel, idx) => {
-            const list = remainingByDate.get(sel.date) ?? []
-            list.push(idx)
-            remainingByDate.set(sel.date, list)
-        })
-
-        for (const scan of scans) {
-            const available = remainingByDate.get(scan.date)
-            if (!available || available.length === 0) continue
-
-            let chosen = -1
-            for (let i = 0; i < available.length; i++) {
-                const candidate = sortedSelections[available[i]]
-                if (scan.shift && candidate.shift && shiftMatchesConfig(scan.shift, candidate.shift)) {
-                    chosen = i
-                    break
-                }
-                if (!scan.shift && !candidate.shift) {
-                    chosen = i
-                    break
-                }
+    if (hasShiftSelections) {
+        const sortedSelections = [...scheduleSelections].sort((a, b) => a.date.localeCompare(b.date))
+        displayEntitlements = sortedSelections.map(({ date, shift }, index) => {
+            const entitlement = entitlementMap.get(date)
+            const used = entitlement?.status === "USED" || scans.some((scan) =>
+                scan.date === date && Boolean(shift && getMatchingShift([shift], scan.shift))
+            )
+            return {
+                date,
+                status: used ? "USED" : "AVAILABLE",
+                usedAt: entitlement?.usedAt ?? null,
+                label: sortedSelections.length > 1 ? `Día ${index + 1}` : undefined,
+                shiftLabel: shift ?? undefined,
             }
-            if (chosen === -1) chosen = 0
-            const selIndex = available.splice(chosen, 1)[0]
-            usedSlots.add(selIndex)
-        }
-
-        totalCount = sortedSelections.length
-        displayEntitlements = sortedSelections.map((sel, index) => ({
-            date: sel.date,
-            status: usedSlots.has(index) ? ("USED" as const) : ("AVAILABLE" as const),
-            usedAt: null,
-            label: `Día ${(dayIndexByKey.get(sel.date) ?? 0) + 1}`,
-            shiftLabel: sel.shift ? shortShiftLabel(sel.shift) : undefined,
-        }))
+        })
+        totalCount = displayEntitlements.length
         usedDisplayCount = displayEntitlements.filter((item) => item.status === "USED").length
-    } else if (hasMultipleShifts && !isPackageLike) {
-        // Multi-shift event-based (non-package with explicit days).
-        // Si el comprador eligió días concretos (full-day: se elige el día e incluye
-        // todos los turnos), pintar solo esos días en vez de todo el rango del evento.
+    } else if (shifts.length > 0 && !isPackageLike) {
         const days = purchasedDateKeys.length > 0
-            ? purchasedDateKeys.map((key) => toUtcDate(key))
-            : scheduleDays.length > 0 ? scheduleDays : entitlements.map((e) => new Date(e.date))
-        totalCount = days.length * shifts.length
-        displayEntitlements = []
-        for (let dayIndex = 0; dayIndex < days.length; dayIndex++) {
-            const dateKey = formatDateKey(days[dayIndex])
-            for (let shiftIndex = 0; shiftIndex < shifts.length; shiftIndex++) {
-                // Check if any scan matches this date+shift
-                const used = scans.some(s =>
-                    s.date === dateKey && (shiftMatchesConfig(s.shift, shifts[shiftIndex])
-                        || (!s.shift && shiftIndex === 0)) // null shift -> count as first shift
-                )
-                displayEntitlements.push({
-                    date: days[dayIndex] instanceof Date ? days[dayIndex].toISOString() : String(days[dayIndex]),
-                    status: used ? "USED" : "AVAILABLE",
-                    usedAt: null,
-                    label: `Dia ${dayIndex + 1}`,
-                    shiftLabel: shortShiftLabel(shifts[shiftIndex]),
-                })
-            }
-        }
-        usedDisplayCount = displayEntitlements.filter((item) => item.status === "USED").length
+            ? purchasedDateKeys
+            : (scheduleDays.length ? scheduleDays : entitlements.map((item) => item.date)).map(formatDateKey)
+        displayEntitlements = days.flatMap((date, dayIndex) => {
+            const dateShifts = getShiftOptionsForDate(shiftConfig, date)
+            const usedShifts = new Set(scans.filter((scan) => scan.date === date).map(
+                (scan) => scan.shift ? getMatchingShift(dateShifts, scan.shift) : (dateShifts.length === 1 ? dateShifts[0] : null)
+            ))
+            return dateShifts.map((shift) => ({
+                date,
+                status: usedShifts.has(shift) ? "USED" : "AVAILABLE",
+                usedAt: null,
+                label: `Día ${dayIndex + 1}`,
+                shiftLabel: shift,
+            }))
+        })
+        totalCount = displayEntitlements.length
+        usedDisplayCount = Math.min(totalCount, Math.max(
+            effectiveUsedCount,
+            displayEntitlements.filter((item) => item.status === "USED").length
+        ))
     } else if (isMembership && ticket.membershipAttendance) {
         // Membresía: cupo del mes en curso (reinicio sin acumular)
         totalCount = ticket.membershipAttendance.total
@@ -519,7 +451,7 @@ export default function TicketDetailPage() {
         if (byDate.size === 0) return 0
         return Math.max(...Array.from(byDate.values()))
     })()
-    const carnetGridColumns = shiftsPerDay > 1 ? shiftsPerDay : hasMultipleShifts ? shifts.length : 4
+    const carnetGridColumns = shiftsPerDay > 1 ? shiftsPerDay : 4
 
     return (
         <div className="min-h-screen bg-gray-50 py-6 sm:py-8 px-4 print-page">
@@ -609,7 +541,7 @@ export default function TicketDetailPage() {
                                 </p>
                                 {ticket.qrShift && (
                                     <p className="text-sm text-gray-500 text-center mb-2">
-                                        Turno: <span className="font-bold text-gray-900">{shortShiftLabel(ticket.qrShift)}</span>
+                                        Turno: <span className="font-bold text-gray-900">{ticket.qrShift}</span>
                                     </p>
                                 )}
                                 <div className="flex items-center gap-2 text-xs text-amber-600 bg-amber-50 px-3 py-1 rounded-full">

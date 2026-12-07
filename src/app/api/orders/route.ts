@@ -24,9 +24,10 @@ import {
     getCurrentOrFutureScheduleDates,
     getShiftOptionsForDate,
     normalizeScheduleSelections,
-    normalizeShiftLabel,
     parseTicketScheduleConfig,
 } from "@/lib/ticket-schedule"
+import { getMatchingShift } from "@/lib/ticket-shift"
+import { eventSiteNeedsReview } from "@/lib/ticket-site"
 import { calculateDiscountAmount, getDiscountEligibleSubtotal, getDiscountTicketTypeIds, type DiscountCartItem } from "@/lib/discounts"
 import { z } from "zod"
 import { enforceMembershipSlotInventory } from "@/lib/membership-slot-inventory"
@@ -56,18 +57,6 @@ const buildGeneratedServilexMatricula = (seed: string): string => {
         hash = (hash * 31 + char.charCodeAt(0)) % 10_000_000
     }
     return String(hash).padStart(7, "0")
-}
-
-const shiftLabelsMatch = (left: unknown, right: unknown): boolean => {
-    const normalizedLeft = normalizeShiftLabel(left)?.toLowerCase() ?? null
-    const normalizedRight = normalizeShiftLabel(right)?.toLowerCase() ?? null
-
-    if (!normalizedLeft && !normalizedRight) return true
-    if (normalizedLeft === normalizedRight) return true
-
-    const compactLeft = normalizedLeft?.replace(/\s*\(.*\)\s*$/, "").trim() ?? null
-    const compactRight = normalizedRight?.replace(/\s*\(.*\)\s*$/, "").trim() ?? null
-    return compactLeft !== null && compactLeft === compactRight
 }
 
 export async function POST(request: NextRequest) {
@@ -130,6 +119,9 @@ export async function POST(request: NextRequest) {
 
         // Transaccion con reserva atomica de stock para evitar sobreventa.
         const order = await prisma.$transaction(async (tx) => {
+            // Las compras concurrentes comparten el lock. Una edición de sede
+            // espera hasta que la orden y su reserva queden confirmadas.
+            await tx.$queryRaw`SELECT "id" FROM "events" WHERE "id" = ${eventId} FOR SHARE`
             const eventConfig = await tx.event.findUnique({
                 where: { id: eventId },
                 select: {
@@ -138,6 +130,8 @@ export async function POST(request: NextRequest) {
                     startDate: true,
                     endDate: true,
                     servilexSucursalCode: true,
+                    venue: true,
+                    location: true,
                     membershipStartFixed: true,
                     membershipStartMin: true,
                     membershipStartMax: true,
@@ -146,6 +140,12 @@ export async function POST(request: NextRequest) {
 
             if (!eventConfig) {
                 throw new Error("Evento no encontrado")
+            }
+            if (eventSiteNeedsReview(eventConfig)) {
+                throw new Error("La sede del evento requiere revisión. Comunícate con soporte antes de comprar.")
+            }
+            if (items.some(({ eventSucursalCode }) => eventSucursalCode && eventSucursalCode !== eventConfig.servilexSucursalCode)) {
+                throw new Error("La sede del evento cambió. Vuelve a elegir tus entradas desde la página del evento.")
             }
 
             // Modo de inicio de membresía del evento (fija / rango / libre), para
@@ -521,11 +521,8 @@ export async function POST(request: NextRequest) {
 
                                 if (requiresShift) {
                                     const allowedShifts = getShiftOptionsForDate(scheduleConfig, selection.date)
-                                    const selectedShift = selection.shift || ""
-                                    if (
-                                        !selectedShift ||
-                                        !allowedShifts.some((shift) => shiftLabelsMatch(shift, selectedShift))
-                                    ) {
+                                    const selectedShift = getMatchingShift(allowedShifts, selection.shift)
+                                    if (!selectedShift) {
                                         throw new Error(`Selecciona un turno valido para "${reservedTicketType.name}"`)
                                     }
                                     scheduleSelections.push({ date: selection.date, shift: selectedShift })
@@ -914,7 +911,8 @@ export async function POST(request: NextRequest) {
             message.includes("turno") ||
             message.includes("Servilex") ||
             message.includes("ABIO") ||
-            message.includes("horario")
+            message.includes("horario") ||
+            message.includes("sede del evento")
 
         return NextResponse.json(
             { success: false, error: message },

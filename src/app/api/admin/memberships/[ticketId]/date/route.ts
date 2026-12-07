@@ -94,7 +94,7 @@ function buildDateChangePlan(
                 : "La compra no guardó los datos del asistente, así que no se puede cambiar la fecha. Escribe a soporte técnico con el código de la entrada."
         )
     }
-    const selections = normalizeScheduleSelections(attendee.scheduleSelections)
+    const selections = normalizeScheduleSelections(record.scheduleSelections ?? attendee.scheduleSelections)
     const sourceIndex = selections.findIndex((item) => item.date === input.sourceDate)
     if (sourceIndex < 0) {
         throw new MembershipChangeAbort("La fecha que quieres cambiar ya no está en esta entrada (quizá ya la cambiaron). Recarga la página.")
@@ -340,6 +340,12 @@ export async function POST(
                 }
             }
 
+            await tx.ticket.update({
+                where: { id: ticketId },
+                data: {
+                    scheduleSelections: freshPlan.updatedSelections.map(({ date, shift }) => ({ date, shift })),
+                },
+            })
             await tx.orderItem.update({
                 where: { id: freshPlan.snapshot.orderItem.id },
                 data: {

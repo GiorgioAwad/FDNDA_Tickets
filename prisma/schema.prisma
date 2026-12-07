@@ -523,6 +523,8 @@ model Ticket {
   ticketCode          String       @unique // Unique code for QR
   attendeeName        String?
   attendeeDni         String?
+  // Selecciones de fecha y turno de esta entrada. Null identifica carnés anteriores.
+  scheduleSelections  Json?
   // Membresías a término fijo: fecha de inicio elegida por el comprador en el
   // checkout. Ancla los ciclos mensuales y la vigencia (ver scan-helpers).
   // null = legacy → se usa event.startDate como ancla.

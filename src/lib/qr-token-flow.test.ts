@@ -44,6 +44,10 @@ stubModule("@/lib/prisma", { prisma: {
             const code = where.event?.servilexSucursalCode
             return code && code !== "03" ? null : ticket
         },
+        async findFirst({ where }: { where: { event?: { servilexSucursalCode?: string } } }) {
+            const code = where.event?.servilexSucursalCode
+            return code && code !== "03" ? null : ticket
+        },
     },
     orderItem: { async findMany() { return [] } },
     scan: { async count() { return consumed }, async create() { return {} } },
@@ -76,20 +80,20 @@ function reset() {
         ticketCode: "K7MW-4XQD-9RTB", eventId: "event-1", status: "ACTIVE",
         attendeeName: "Test Attendee", attendeeDni: null,
         event: { title: "Test Event", startDate: new Date(today), endDate: new Date(today), category: "EVENTO" },
-        ticketType: { name: "General", isPackage: false, packageDaysCount: null, validDays: null },
+        ticketType: { eventId: "event-1", name: "General", isPackage: false, packageDaysCount: null, validDays: null },
         entitlements: [{ id: "entitlement-1", date: new Date(today + "T12:00:00Z"), status: "AVAILABLE", usedAt: null }],
     }
 }
-function payload(date = getTodayDateString()) {
-    return createQRPayload("ticket-1", "event-1", "user-1", "K7MW-4XQD-9RTB", new Date(date + "T12:00:00"), "MANANA")
+function payload(date = getTodayDateString(), shift = "MANANA") {
+    return createQRPayload("ticket-1", "event-1", "user-1", "K7MW-4XQD-9RTB", new Date(date + "T12:00:00"), shift)
 }
 function request(body: unknown) {
     return new NextRequest("http://localhost/api/scans/validate", {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     })
 }
-async function scan(qrData: string, eventId = "event-1") {
-    const response = await POST(request({ qrData, eventId }))
+async function scan(qrData: string, eventId = "event-1", currentShift?: string) {
+    const response = await POST(request({ qrData, eventId, currentShift }))
     return { response, body: await response.json() }
 }
 
@@ -163,6 +167,48 @@ test("staff assigned to a branch can validate only tickets and scanner events of
     staffSucursalCode = "03"
     assert.equal((await scan(token)).body.reason, "VALID")
     assert.equal(consumed, 1)
+})
+
+test("a purchased PM shift is enforced for QR validation and manual lookup", async () => {
+    reset()
+    const date = getTodayDateString()
+    ticket.scheduleSelections = [{ date, shift: "PM" }]
+    ticket.ticketType.validDays = { dates: [date], shifts: ["AM", "PM"], requireShiftSelection: false }
+    const afternoonToken = await issueQRToken(payload(date, "PM"))
+    const oldMorningToken = await issueQRToken(payload(date, "AM"))
+
+    assert.equal((await scan(oldMorningToken, "event-1", "PM")).body.reason, "INVALID_SHIFT")
+    assert.equal((await scan(afternoonToken, "event-1", "AM")).body.reason, "WRONG_SHIFT")
+    const response = await lookup(request({ ticketCode: ticket.ticketCode, eventId: "event-1", currentShift: "AM" }))
+    assert.equal((await response.json()).reason, "WRONG_SHIFT")
+    assert.equal(consumed, 0)
+    assert.equal((await scan(afternoonToken, "event-1", "PM")).body.reason, "VALID")
+})
+
+test("a carnet cannot be scanned when its ticket type belongs to a different site event", async () => {
+    reset()
+    ticket.ticketType.eventId = "other-event"
+    const token = await issueQRToken(payload())
+    assert.equal((await scan(token)).body.reason, "WRONG_EVENT")
+    const response = await lookup(request({ ticketCode: ticket.ticketCode, eventId: "event-1" }))
+    assert.equal((await response.json()).reason, "WRONG_EVENT")
+    assert.equal(consumed, 0)
+})
+
+test("a Campo de Marte event configured with a Videna venue requires review", async () => {
+    reset()
+    ticket.event.servilexSucursalCode = "01"
+    ticket.event.venue = "Centro Acuático VIDENA"
+    const token = await issueQRToken(payload())
+    assert.equal((await scan(token)).body.reason, "WRONG_EVENT")
+    assert.equal(consumed, 0)
+
+    ticket.event.venue = "Campo de Marte"
+    ticket.event.location = "Lima - Videna"
+    assert.equal((await scan(token)).body.reason, "WRONG_EVENT")
+
+    ticket.event.location = "Jesús María, Lima"
+    assert.equal((await scan(token)).body.reason, "VALID")
 })
 
 test("cached clients cannot send tokens to unsigned manual lookup", async () => {

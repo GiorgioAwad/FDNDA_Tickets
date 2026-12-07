@@ -362,6 +362,7 @@ export async function issueCarnet(
                 ticketCode: generateTicketCode(),
                 attendeeName: plan.attendeeName,
                 attendeeDni: plan.attendeeDni ?? undefined,
+                scheduleSelections: plan.scheduleSelections,
                 membershipStartDate: plan.membershipStartDate
                     ? parseDateOnly(plan.membershipStartDate)
                     : null,

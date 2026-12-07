@@ -680,6 +680,7 @@ export default function CheckoutPage() {
                 eventId: items[0]?.eventId,
                 items: items.map((item) => ({
                     ticketTypeId: item.ticketTypeId,
+                    eventSucursalCode: item.membershipScheduleSucursal || undefined,
                     quantity: item.quantity,
                     attendees: !collectsAttendeeIdentity(item)
                         ? item.attendees.map((attendee) => ({

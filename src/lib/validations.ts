@@ -178,6 +178,7 @@ const orderAttendeeSchema = z
 
 export const orderItemSchema = z.object({
     ticketTypeId: z.string(),
+    eventSucursalCode: z.string().trim().min(1).optional(),
     quantity: z.number().int().min(1, "Cantidad minima: 1"),
     attendees: z.array(orderAttendeeSchema).optional(),
 })
