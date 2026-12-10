@@ -83,6 +83,8 @@ async function handleEmbeddedValidation(body: Record<string, unknown>) {
                     "validate",
                     JSON.parse(krAnswer) as Prisma.InputJsonValue
                 ),
+                // kr-hash verificado arriba (401 si no cuadra).
+                signatureVerified: true,
             })
 
             if (!result.success) {
@@ -200,6 +202,8 @@ async function handleWebCoreValidation(body: Record<string, unknown>) {
                     "validate",
                     paymentResponse as unknown as Prisma.InputJsonValue
                 ),
+                // firma Web Core verificada arriba (401 si no cuadra).
+                signatureVerified: true,
             })
 
             if (!result.success) {

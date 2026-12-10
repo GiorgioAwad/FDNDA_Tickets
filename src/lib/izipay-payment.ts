@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
-import { fulfillPaidOrder } from "@/lib/order-fulfillment"
+import { fulfillPaidOrder, type FulfillOrderResult } from "@/lib/order-fulfillment"
+import { decideIzipayPaidHandling } from "@/lib/izipay-paid-recovery"
 import { onTicketSold } from "@/lib/cached-queries"
 import { isPoolBagTicketType } from "@/lib/pool-bag"
 import { releaseTicketTypeDateInventory } from "@/lib/ticket-date-inventory"
@@ -109,14 +110,96 @@ export async function fulfillIzipayOrder(input: {
     providerResponse: Prisma.InputJsonValue
     providerOrderNumber?: string
     providerTransactionId?: string
-}) {
-    return fulfillPaidOrder({
+    /**
+     * true solo si la firma de Izipay del pago aprobado se verificó en ESTA
+     * llamada. Habilita reactivar una orden ya cancelada (rechazo previo o
+     * expiración) — ver decideIzipayPaidHandling.
+     */
+    signatureVerified?: boolean
+}): Promise<FulfillOrderResult> {
+    const current = await prisma.order.findUnique({
+        where: { id: input.orderId },
+        select: { status: true, orderType: true },
+    })
+    const handling = decideIzipayPaidHandling({
+        orderStatus: current?.status,
+        orderType: current?.orderType,
+        signatureVerified: input.signatureVerified === true,
+    })
+
+    if (handling.allowCancelledRecovery) {
+        console.warn("[izipay] pago aprobado sobre orden CANCELLED: reactivando", {
+            orderId: input.orderId,
+            providerOrderNumber: input.providerOrderNumber,
+            providerTransactionId: input.providerTransactionId,
+        })
+    }
+
+    let result: FulfillOrderResult
+    try {
+        result = await fulfillPaidOrder({
+            orderId: input.orderId,
+            providerRef: input.providerRef,
+            providerResponse: input.providerResponse,
+            providerOrderNumber: input.providerOrderNumber,
+            providerTransactionId: input.providerTransactionId,
+            allowCancelledRecovery: handling.allowCancelledRecovery,
+        })
+    } catch (error) {
+        if (handling.flagForReviewOnFailure) {
+            await flagPaidCancelledOrderForReview(input, error)
+        }
+        throw error
+    }
+
+    if (!result.success && handling.flagForReviewOnFailure) {
+        await flagPaidCancelledOrderForReview(input, result.error)
+    }
+
+    return result
+}
+
+// Cobrado pero no se pudo emitir (sin cupo, merch, etc.): la orden sigue
+// CANCELLED pero guarda el pago y sale como "Revision manual" en /admin/ingresos
+// para recuperarla con fulfill-order-manual.ts o reembolsar.
+async function flagPaidCancelledOrderForReview(
+    input: {
+        orderId: string
+        providerRef?: string
+        providerResponse: Prisma.InputJsonValue
+        providerOrderNumber?: string
+        providerTransactionId?: string
+    },
+    reason: unknown
+) {
+    console.error("[izipay] COBRADO SIN ENTRADA: pago aprobado sobre orden CANCELLED no se pudo emitir", {
         orderId: input.orderId,
-        providerRef: input.providerRef,
-        providerResponse: input.providerResponse,
         providerOrderNumber: input.providerOrderNumber,
         providerTransactionId: input.providerTransactionId,
+        reason: reason instanceof Error ? reason.message : reason,
     })
+
+    try {
+        await prisma.order.updateMany({
+            where: { id: input.orderId, status: "CANCELLED" },
+            data: {
+                paymentNeedsReview: true,
+                providerResponse: input.providerResponse,
+                ...(input.providerRef ? { providerRef: input.providerRef } : {}),
+                ...(input.providerOrderNumber
+                    ? { providerOrderNumber: input.providerOrderNumber }
+                    : {}),
+                ...(input.providerTransactionId
+                    ? { providerTransactionId: input.providerTransactionId }
+                    : {}),
+            },
+        })
+    } catch (flagError) {
+        console.error("[izipay] no se pudo marcar la orden para revisión", {
+            orderId: input.orderId,
+            flagError,
+        })
+    }
 }
 
 export async function cancelIzipayOrder(input: {

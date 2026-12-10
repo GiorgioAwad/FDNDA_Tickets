@@ -135,6 +135,8 @@ async function handleEmbeddedIpn(body: Record<string, unknown>): Promise<NextRes
                     "embedded",
                     JSON.parse(krAnswer) as Prisma.InputJsonValue
                 ),
+                // kr-hash verificado arriba (401 si no cuadra).
+                signatureVerified: true,
             })
 
             if (!result.success) {
@@ -236,6 +238,9 @@ async function handleWebCoreNotification(body: Record<string, unknown>): Promise
                 providerOrderNumber: parsed.orderId,
                 providerTransactionId: parsed.transactionId,
                 providerResponse,
+                // Si vino firma se verificó arriba (401 si no cuadra); sin firma
+                // no se reactiva una orden ya cancelada.
+                signatureVerified: Boolean(signature),
             })
 
             if (!result.success) {
@@ -311,6 +316,8 @@ async function handleRedirectWebhook(body: IzipayWebhookPayload): Promise<NextRe
                     "webhook",
                     body as unknown as Prisma.InputJsonValue
                 ),
+                // hash verificado arriba (401 si no cuadra).
+                signatureVerified: true,
             })
 
             if (!result.success) {

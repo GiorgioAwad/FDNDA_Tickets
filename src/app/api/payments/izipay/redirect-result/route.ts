@@ -167,6 +167,9 @@ export async function POST(request: NextRequest) {
                     orderId: resolvedOrderId,
                     providerRef: parsed.transactionId,
                     providerResponse,
+                    // Si vino firma se verificó arriba; sin firma no se reactiva
+                    // una orden ya cancelada.
+                    signatureVerified: Boolean(signature),
                 })
 
                 if (!result.success) {
