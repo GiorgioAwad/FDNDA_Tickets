@@ -1,11 +1,12 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Image from "next/image"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { formatDate } from "@/lib/utils"
-import { Calendar, Clock, MapPin, User, Loader2, Plus, X, CheckCircle2, Ticket as TicketIcon } from "lucide-react"
+import { canCancelPoolReservation, getShiftBoundsMinutes } from "@/lib/pool-bag"
+import { Calendar, Clock, MapPin, User, Loader2, Plus, X, CheckCircle2, Ticket as TicketIcon, BellRing, CircleDashed } from "lucide-react"
 
 interface PoolBagReservation {
     id: string
@@ -37,9 +38,11 @@ export interface PoolBagTicket {
     qrDate: string | null
     qrShift?: string | null
     poolBag: {
-        credits: { total: number; used: number; reserved: number; available: number }
+        credits: { total: number; used: number; reserved: number; missed?: number; available: number }
         reservations: PoolBagReservation[]
         today: string
+        // Reserva de hoy cuyo QR se está mostrando (la próxima sin usar).
+        qrReservationId?: string | null
         slots: PoolBagSlot[]
         eventStart: string
         eventEnd: string
@@ -181,10 +184,80 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
         )
     }, [selectedDate, slotOptions])
 
+    // ===== Visitas de HOY (horarios seguidos) =====
+    // Cada horario tiene su propio QR. El carnet muestra el de la próxima visita sin
+    // usar; tras escanearlo, pasa solo al siguiente y avisa con un pop-up.
+    const todayVisits = useMemo(
+        () =>
+            poolBag.reservations
+                .filter((r) => r.date === poolBag.today && (r.status === "RESERVED" || r.status === "USED"))
+                .sort((a, b) => a.shift.localeCompare(b.shift)),
+        [poolBag.reservations, poolBag.today]
+    )
+    const todayPending = todayVisits.filter((r) => r.status === "RESERVED")
+    const [scanNotice, setScanNotice] = useState<{ scannedShift: string; nextShifts: string[] } | null>(null)
+    const qrSectionRef = useRef<HTMLDivElement | null>(null)
+
+    // Ids de visitas de hoy ya usadas que el carnet conoce (para detectar un escaneo nuevo).
+    const knownUsedTodayRef = useRef<Set<string>>(new Set())
+    useEffect(() => {
+        knownUsedTodayRef.current = new Set(todayVisits.filter((r) => r.status === "USED").map((r) => r.id))
+    }, [todayVisits])
+
+    const checkForNewScan = useCallback(async () => {
+        try {
+            const res = await fetch(`/api/pool-bag/reservations?ticketId=${encodeURIComponent(ticket.id)}`, {
+                cache: "no-store",
+            })
+            if (!res.ok) return
+            const payload = await res.json().catch(() => null)
+            const rows: PoolBagReservation[] = payload?.data?.reservations ?? []
+            const todayRows = rows
+                .filter((r) => r.date === poolBag.today)
+                .sort((a, b) => a.shift.localeCompare(b.shift))
+            const newlyUsed = todayRows.filter(
+                (r) => r.status === "USED" && !knownUsedTodayRef.current.has(r.id)
+            )
+            if (newlyUsed.length === 0) return
+            const nextShifts = todayRows.filter((r) => r.status === "RESERVED").map((r) => r.shift)
+            await onChange()
+            if (nextShifts.length > 0) {
+                setScanNotice({ scannedShift: newlyUsed[newlyUsed.length - 1].shift, nextShifts })
+            } else {
+                setMessage({ kind: "ok", text: "Visita registrada. ¡Disfruta la piscina!" })
+            }
+        } catch {
+            // Sin red: se reintenta en el próximo ciclo.
+        }
+    }, [ticket.id, poolBag.today, onChange])
+
+    // Mientras haya un QR de hoy en pantalla, sondea cada 8 s (solo con la pestaña
+    // visible) para enterarse del escaneo y mostrar el siguiente QR.
+    const shouldWatchScan = ticket.status === "ACTIVE" && Boolean(ticket.qrDataUrl) && todayPending.length > 0
+    useEffect(() => {
+        if (!shouldWatchScan) return
+        const tick = () => {
+            if (document.visibilityState === "visible") void checkForNewScan()
+        }
+        const id = window.setInterval(tick, 8_000)
+        document.addEventListener("visibilitychange", tick)
+        return () => {
+            window.clearInterval(id)
+            document.removeEventListener("visibilitychange", tick)
+        }
+    }, [shouldWatchScan, checkForNewScan])
+
     const canReserve = credits.available > 0 && Boolean(selectedDate) && Boolean(selectedSlot)
 
     const handleReserve = async () => {
         if (!canReserve || submitting) return
+        const slot = slotOptions.find((s) => s.ticketTypeId === selectedSlot)
+        const confirmText = `¿Reservar una NUEVA visita el ${formatDateLabel(selectedDate)}${
+            slot ? `, ${formatShift(slot.shift)}` : ""
+        }? Usará 1 de tus ${credits.available} visitas disponibles.${
+            todayPending.length > 0 ? "\n\nSi buscas el QR de tu siguiente horario de hoy, no reserves: aparecerá arriba solo después de que escaneen el actual." : ""
+        }`
+        if (!window.confirm(confirmText)) return
         setSubmitting(true)
         setMessage(null)
         try {
@@ -231,8 +304,13 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
     }
 
     const upcoming = poolBag.reservations
-        .filter((r) => r.status === "RESERVED")
+        .filter((r) => r.status === "RESERVED" && r.date >= poolBag.today)
         .sort((a, b) => a.date.localeCompare(b.date) || a.shift.localeCompare(b.shift))
+    // Reservadas para un día que ya pasó sin escanear: el crédito se pierde.
+    const missed = poolBag.reservations
+        .filter((r) => r.status === "RESERVED" && r.date < poolBag.today)
+        .sort((a, b) => b.date.localeCompare(a.date) || a.shift.localeCompare(b.shift))
+    const missedCount = credits.missed ?? missed.length
     const history = poolBag.reservations
         .filter((r) => r.status === "USED")
         .sort((a, b) => b.date.localeCompare(a.date) || a.shift.localeCompare(b.shift))
@@ -248,8 +326,62 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
                 </div>
             </div>
 
+            {/* Pop-up: se escaneó una visita y quedan más horarios hoy */}
+            {scanNotice && (
+                <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="pool-bag-scan-notice-title"
+                >
+                    <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-2xl">
+                        <div className="mb-3 flex items-center gap-2 text-emerald-700">
+                            <CheckCircle2 className="h-6 w-6" />
+                            <h3 id="pool-bag-scan-notice-title" className="text-lg font-bold">
+                                Ingreso registrado
+                            </h3>
+                        </div>
+                        <p className="text-sm text-gray-700">
+                            Tu visita de <span className="font-semibold">{formatShift(scanNotice.scannedShift)}</span> quedó
+                            registrada.
+                        </p>
+                        <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm text-sky-900">
+                            <div className="mb-1 flex items-center gap-2 font-semibold">
+                                <BellRing className="h-4 w-4" />
+                                {scanNotice.nextShifts.length === 1
+                                    ? "Tienes 1 visita más hoy"
+                                    : `Tienes ${scanNotice.nextShifts.length} visitas más hoy`}
+                            </div>
+                            <ul className="list-disc pl-5">
+                                {scanNotice.nextShifts.map((shift) => (
+                                    <li key={shift}>{formatShift(shift)}</li>
+                                ))}
+                            </ul>
+                            <p className="mt-2">
+                                Ya tienes en pantalla el QR de{" "}
+                                <span className="font-semibold">{formatShift(scanNotice.nextShifts[0])}</span>. Muéstralo al
+                                personal de la puerta para que también lo registren.
+                            </p>
+                        </div>
+                        <Button
+                            type="button"
+                            className="mt-4 w-full"
+                            onClick={() => {
+                                setScanNotice(null)
+                                qrSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "center" })
+                            }}
+                        >
+                            Ver el siguiente QR
+                        </Button>
+                    </div>
+                </div>
+            )}
+
             {/* QR de hoy */}
-            <div className="bg-white p-5 sm:p-8 flex flex-col items-center justify-center border-b border-dashed border-gray-300 relative">
+            <div
+                ref={qrSectionRef}
+                className="bg-white p-5 sm:p-8 flex flex-col items-center justify-center border-b border-dashed border-gray-300 relative"
+            >
                 <div className="absolute -left-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-gray-50 rounded-full" />
                 <div className="absolute -right-3 top-1/2 -translate-y-1/2 w-6 h-6 bg-gray-50 rounded-full" />
 
@@ -282,7 +414,58 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
                             <CheckCircle2 className="h-3 w-3" />
                             Muestra este QR en la puerta hoy
                         </div>
+
+                        {/* Horarios seguidos: lista de las visitas de hoy */}
+                        {todayVisits.length > 1 && (
+                            <div className="mt-4 w-full max-w-xs rounded-xl border border-sky-200 bg-sky-50 p-3">
+                                <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-sky-800">
+                                    Tus visitas de hoy
+                                </div>
+                                <ul className="space-y-1.5">
+                                    {todayVisits.map((r) => {
+                                        const isCurrent = r.id === poolBag.qrReservationId
+                                        return (
+                                            <li
+                                                key={r.id}
+                                                className={`flex items-center justify-between rounded-md px-2 py-1 text-sm ${
+                                                    isCurrent ? "bg-white font-semibold text-sky-900 shadow-sm" : "text-sky-800"
+                                                }`}
+                                            >
+                                                <span>{formatShift(r.shift)}</span>
+                                                {r.status === "USED" ? (
+                                                    <span className="flex items-center gap-1 text-xs text-emerald-700">
+                                                        <CheckCircle2 className="h-3 w-3" /> Registrada
+                                                    </span>
+                                                ) : isCurrent ? (
+                                                    <span className="text-xs text-sky-700">QR en pantalla</span>
+                                                ) : (
+                                                    <span className="flex items-center gap-1 text-xs text-gray-500">
+                                                        <CircleDashed className="h-3 w-3" /> Siguiente
+                                                    </span>
+                                                )}
+                                            </li>
+                                        )
+                                    })}
+                                </ul>
+                                {todayPending.length > 1 && (
+                                    <p className="mt-2 text-xs text-sky-800">
+                                        Cada horario tiene su propio QR. Cuando escaneen este, aquí aparecerá el del siguiente
+                                        horario: muéstralo también en la puerta.
+                                    </p>
+                                )}
+                            </div>
+                        )}
                     </>
+                ) : todayVisits.length > 0 && todayPending.length === 0 ? (
+                    <div className="flex w-full flex-col items-center justify-center gap-3 py-6 text-center">
+                        <div className="flex h-44 w-44 sm:h-56 sm:w-56 flex-col items-center justify-center gap-2 rounded-xl bg-emerald-50 px-4">
+                            <CheckCircle2 className="h-10 w-10 text-emerald-600" />
+                            <span className="text-sm font-semibold text-emerald-700">
+                                {todayVisits.length === 1 ? "Visita de hoy registrada" : "Visitas de hoy registradas"}
+                            </span>
+                        </div>
+                        <p className="text-sm text-gray-600">¡Disfruta la piscina! Puedes reservar otra visita abajo.</p>
+                    </div>
                 ) : (
                     <div className="flex w-full flex-col items-center justify-center gap-3 py-6 text-center">
                         <div className="flex h-44 w-44 sm:h-56 sm:w-56 flex-col items-center justify-center gap-2 rounded-xl bg-blue-50 px-4">
@@ -325,7 +508,9 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
                     <div>
                         <h3 className="text-base sm:text-lg font-semibold">Tus visitas</h3>
                         <p className="text-sm text-gray-500">
-                            {credits.used} usadas · {credits.reserved} reservadas · {credits.available} por reservar (de {credits.total})
+                            {credits.used} usadas · {credits.reserved} reservadas
+                            {missedCount > 0 ? ` · ${missedCount} no asistida${missedCount === 1 ? "" : "s"}` : ""} ·{" "}
+                            {credits.available} por reservar (de {credits.total})
                         </p>
                     </div>
                     <Badge variant="secondary" className="text-xs">{credits.available} disponibles</Badge>
@@ -334,16 +519,25 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
                 {credits.total > 0 && (
                     <div className="grid grid-cols-5 gap-2 sm:grid-cols-10">
                         {Array.from({ length: credits.total }, (_, i) => {
-                            const kind = i < credits.used ? "used" : i < credits.used + credits.reserved ? "reserved" : "free"
+                            const kind =
+                                i < credits.used
+                                    ? "used"
+                                    : i < credits.used + missedCount
+                                      ? "missed"
+                                      : i < credits.used + missedCount + credits.reserved
+                                        ? "reserved"
+                                        : "free"
                             return (
                                 <div
                                     key={i}
                                     className={`rounded-md border py-2 text-center text-[11px] font-semibold ${
                                         kind === "used"
                                             ? "border-emerald-200 bg-emerald-50 text-emerald-700"
-                                            : kind === "reserved"
-                                              ? "border-sky-200 bg-sky-50 text-sky-700"
-                                              : "border-gray-200 bg-gray-50 text-gray-400"
+                                            : kind === "missed"
+                                              ? "border-amber-200 bg-amber-50 text-amber-700 line-through"
+                                              : kind === "reserved"
+                                                ? "border-sky-200 bg-sky-50 text-sky-700"
+                                                : "border-gray-200 bg-gray-50 text-gray-400"
                                     }`}
                                 >
                                     {i + 1}
@@ -416,7 +610,13 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
                     <div className="space-y-2">
                         <div className="text-sm font-semibold text-gray-800">Próximas visitas</div>
                         {upcoming.map((r) => {
-                            const canCancel = r.date > poolBag.today
+                            // Se puede cancelar hasta que empiece el horario (hora Lima).
+                            const canCancel = canCancelPoolReservation({
+                                date: r.date,
+                                startMinutes: getShiftBoundsMinutes(r.shift)?.start ?? null,
+                                today: clock.dateKey,
+                                nowMinutes: clock.minutes,
+                            })
                             return (
                                 <div key={r.id} className="flex items-center justify-between rounded-lg border border-sky-100 bg-sky-50 px-3 py-2">
                                     <div className="text-sm">
@@ -436,13 +636,31 @@ export function PoolBagCarnet({ ticket, onChange }: { ticket: PoolBagTicket; onC
                                             Cancelar
                                         </Button>
                                     ) : (
-                                        <span className="text-xs font-medium text-sky-700">
-                                            {r.date === poolBag.today ? "Hoy" : "En curso"}
-                                        </span>
+                                        <span className="text-xs font-medium text-sky-700">Hoy · en curso</span>
                                     )}
                                 </div>
                             )
                         })}
+                    </div>
+                )}
+
+                {/* No asistidas: reservadas para un día pasado sin escanear */}
+                {missed.length > 0 && (
+                    <div className="space-y-2">
+                        <div className="text-sm font-semibold text-gray-800">Visitas no asistidas</div>
+                        <p className="text-xs text-gray-500">
+                            No se registró tu ingreso en estas reservas, así que la visita se descontó de tu bolsa. Si
+                            crees que es un error, escríbenos indicando el código de tu bolsa.
+                        </p>
+                        {missed.map((r) => (
+                            <div key={r.id} className="flex items-center justify-between rounded-lg border border-amber-100 bg-amber-50 px-3 py-2">
+                                <div className="text-sm">
+                                    <div className="font-medium text-amber-900">{formatDateLabel(r.date)}</div>
+                                    <div className="text-xs text-amber-700">{formatShift(r.shift)}</div>
+                                </div>
+                                <span className="text-xs font-medium text-amber-700">No asististe</span>
+                            </div>
+                        ))}
                     </div>
                 )}
 

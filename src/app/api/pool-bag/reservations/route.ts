@@ -3,7 +3,7 @@ import { z } from "zod"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
 import { rateLimit } from "@/lib/rate-limit"
-import { formatDateUTC } from "@/lib/qr"
+import { formatDateUTC, getTodayDateString } from "@/lib/qr"
 import { reservePoolVisit } from "@/lib/pool-bag-service"
 import { getPoolBagCredits, isPoolBagTicketType } from "@/lib/pool-bag"
 
@@ -50,7 +50,7 @@ async function loadBagReservations(ticketId: string, userId: string) {
     }))
 
     return {
-        credits: getPoolBagCredits(ticket.poolReservations, ticket.ticketType.packageDaysCount),
+        credits: getPoolBagCredits(reservations, ticket.ticketType.packageDaysCount, getTodayDateString()),
         reservations,
     }
 }

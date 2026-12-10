@@ -447,13 +447,25 @@ async function handleValidate(request: NextRequest, mark: ScanTimeline) {
                 todayDate
             )
             const newUsed = credits.used + 1
+            // Horarios seguidos el mismo día: cada uno tiene su QR (el carnet pasa
+            // solo al siguiente tras este escaneo). Se avisa al personal.
+            const pendingToday = todayReservations
+                .filter((r) => r.status === "RESERVED" && r.id !== target.id)
+                .map((r) => r.shift)
+                .sort((a, b) => a.localeCompare(b))
+            const baseMessage = override ? "Asistencia registrada (ingreso forzado)" : "Asistencia registrada"
+            const pendingNote =
+                pendingToday.length > 0
+                    ? ` · Tiene ${pendingToday.length === 1 ? "1 visita más" : `${pendingToday.length} visitas más`} hoy (${pendingToday.join(", ")}): escanee el siguiente QR de su carnet`
+                    : ""
             return NextResponse.json({
                 success: true,
                 valid: true,
                 reason: "VALID",
                 overridden: override,
                 isPiscina: true,
-                message: override ? "Asistencia registrada (ingreso forzado)" : "Asistencia registrada",
+                message: `${baseMessage}${pendingNote}`,
+                pendingTodayShifts: pendingToday,
                 ticket: { ...ticketInfo, entryDate: today },
                 scannedAt: usedAt.toISOString(),
                 attendance: { total: credits.total, used: newUsed, remaining: Math.max(credits.total - newUsed, 0) },

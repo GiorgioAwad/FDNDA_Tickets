@@ -1,5 +1,5 @@
 import { prisma } from "@/lib/prisma"
-import { getTodayDateString, formatDateUTC } from "@/lib/qr"
+import { getTodayDateString, formatDateUTC, getLimaTime } from "@/lib/qr"
 import { parseDateOnly } from "@/lib/utils"
 import {
     reserveTicketTypeDateInventory,
@@ -10,6 +10,10 @@ import {
     isPoolBagTicketType,
     isPoolSlotTicketType,
     getPoolSlotShiftLabel,
+    getPoolSlotStartMinutes,
+    getShiftBoundsMinutes,
+    canCancelPoolReservation,
+    limaTimeToMinutes,
 } from "@/lib/pool-bag"
 
 const DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/
@@ -160,15 +164,18 @@ export async function reservePoolVisit(input: {
     }
 }
 
-// Cancela una reserva futura: libera el cupo del horario y devuelve el crédito.
-// Corte: solo antes del día de la visita (hora Lima). No cancela una visita USED.
+// Cancela una reserva: libera el cupo del horario y devuelve el crédito.
+// Corte: hasta que empiece el horario (hora Lima). No cancela una visita USED.
 export async function cancelPoolVisit(input: {
     userId: string
     reservationId: string
 }): Promise<PoolBagServiceResult<{ reservationId: string }>> {
     const reservation = await prisma.poolVisitReservation.findUnique({
         where: { id: input.reservationId },
-        include: { ticket: { select: { userId: true, eventId: true } } },
+        include: {
+            ticket: { select: { userId: true, eventId: true } },
+            sourceTicketType: { select: { servilexExtraConfig: true } },
+        },
     })
 
     if (!reservation || reservation.ticket.userId !== input.userId) {
@@ -181,10 +188,23 @@ export async function cancelPoolVisit(input: {
 
     const today = getTodayDateString()
     const reservationDate = formatDateUTC(reservation.date)
-    if (reservationDate <= today) {
+    // Corte: hasta que empiece el horario (hora Lima). La hora de inicio sale del
+    // horario configurado; si no la tiene, del label "HH:MM-HH:MM" de la reserva.
+    const startMinutes =
+        getPoolSlotStartMinutes({ servilexExtraConfig: reservation.sourceTicketType?.servilexExtraConfig }) ??
+        getShiftBoundsMinutes(reservation.shift)?.start ??
+        null
+    if (
+        !canCancelPoolReservation({
+            date: reservationDate,
+            startMinutes,
+            today,
+            nowMinutes: limaTimeToMinutes(getLimaTime()),
+        })
+    ) {
         return {
             ok: false,
-            error: "Solo puedes cancelar antes del dia de la visita",
+            error: "Ya no puedes cancelar esta visita: su horario ya empezó o pasó",
             status: 400,
         }
     }

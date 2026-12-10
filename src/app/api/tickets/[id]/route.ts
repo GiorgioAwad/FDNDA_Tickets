@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { isSummerMembership } from "@/lib/membership-config"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
-import { createQRPayload, generateQRDataURL, formatDateLocal, formatDateUTC, getTodayDateString } from "@/lib/qr"
+import { createQRPayload, generateQRDataURL, formatDateLocal, formatDateUTC, getTodayDateString, getLimaTime } from "@/lib/qr"
 import { getDaysBetween, parseDateOnly } from "@/lib/utils"
 import { extractTicketValidDates, parseTicketScheduleConfig } from "@/lib/ticket-schedule"
 import { getExpectedShiftForDate } from "@/lib/ticket-shift"
@@ -39,6 +39,8 @@ import {
     getPoolBagCredits,
     getPoolSlotShiftLabel,
     getPoolSlotStartMinutes,
+    pickTodayQrReservation,
+    limaTimeToMinutes,
 } from "@/lib/pool-bag"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 export const runtime = "nodejs"
@@ -190,8 +192,13 @@ export async function GET(
                 where: { ticketId: ticket.id, status: { in: ["RESERVED", "USED"] } },
                 orderBy: [{ date: "asc" }, { shift: "asc" }],
             })
-            const credits = getPoolBagCredits(reservationRows, ticket.ticketType.packageDaysCount)
             const todayStr = getTodayDateString()
+            const nowMinutes = limaTimeToMinutes(getLimaTime())
+            const credits = getPoolBagCredits(
+                reservationRows.map((r) => ({ status: r.status, date: formatDateUTC(r.date) })),
+                ticket.ticketType.packageDaysCount,
+                todayStr
+            )
 
             // Horarios (slots) del evento para el selector de reserva, con su cupo por
             // fecha. Un slot sin fila de inventario para una fecha se toma como abierto
@@ -233,15 +240,18 @@ export async function GET(
                 usedAt: r.usedAt ? r.usedAt.toISOString() : null,
             }))
 
+            // QR de la próxima visita de HOY aún no usada (por horario, saltando las
+            // que ya terminaron). Tras escanear una, la siguiente recarga del carnet
+            // muestra el QR del siguiente horario reservado ese día.
             const requestedDate =
                 dateParam && /^\d{4}-\d{2}-\d{2}$/.test(dateParam) ? dateParam : null
             const targetReservation =
-                reservationRows.find(
-                    (r) =>
-                        r.status === "RESERVED" &&
-                        formatDateUTC(r.date) === todayStr &&
-                        (!requestedDate || formatDateUTC(r.date) === requestedDate)
-                ) ?? null
+                requestedDate && requestedDate !== todayStr
+                    ? null
+                    : pickTodayQrReservation(
+                          reservationRows.filter((r) => formatDateUTC(r.date) === todayStr),
+                          nowMinutes
+                      )
 
             let bagQrDataUrl: string | null = null
             let bagQrShift: string | null = null
@@ -295,6 +305,7 @@ export async function GET(
                         credits,
                         reservations,
                         today: todayStr,
+                        qrReservationId: targetReservation?.id ?? null,
                         slots,
                         eventStart: formatDateUTC(ticket.event.startDate),
                         eventEnd: formatDateUTC(ticket.event.endDate),
