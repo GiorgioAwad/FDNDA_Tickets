@@ -5,6 +5,7 @@ import { decideIzipayPaidHandling } from "@/lib/izipay-paid-recovery"
 import { acquireLockWithStatus, releaseLock } from "@/lib/cache"
 import { sendTransactionalEmail } from "@/lib/email-provider"
 import { resolveEmailBaseUrl } from "@/lib/email-url"
+import { COMPLAINTS_EMAIL } from "@/lib/legal"
 import {
     buildPaidWithoutTicketAlert,
     extractIzipayAuthCode,
@@ -224,18 +225,15 @@ async function flagPaidCancelledOrderForReview(
 // solo correo por orden durante 7 días.
 const PAID_WITHOUT_TICKET_ALERT_TTL_SECONDS = 7 * 24 * 60 * 60
 
-// Destinatarios: PAYMENT_ALERT_EMAILS (coma o ;) si está definida; si no, todos
-// los usuarios ADMIN y TREASURY (se administran desde el panel, sin tocar código).
-async function resolvePaymentAlertRecipients(): Promise<string[]> {
+// Destinatarios: PAYMENT_ALERT_EMAILS (coma o ;) si está definida; si no, el
+// mismo buzón interno del libro de reclamaciones (ticketing@fdnda.org), que el
+// equipo ya revisa. Misma resolución que src/lib/complaint-book.ts.
+function resolvePaymentAlertRecipients(): string[] {
     const configured = parseAlertRecipients(process.env.PAYMENT_ALERT_EMAILS)
     if (configured.length > 0) {
         return configured
     }
-    const staff = await prisma.user.findMany({
-        where: { role: { in: ["ADMIN", "TREASURY"] } },
-        select: { email: true },
-    })
-    return parseAlertRecipients(staff.map((user) => user.email).join(","))
+    return parseAlertRecipients(process.env.COMPLAINTS_EMAIL || COMPLAINTS_EMAIL)
 }
 
 async function notifyTeamPaidWithoutTicket(
@@ -257,9 +255,9 @@ async function notifyTeamPaidWithoutTicket(
         return
     }
 
-    const recipients = await resolvePaymentAlertRecipients()
+    const recipients = resolvePaymentAlertRecipients()
     if (recipients.length === 0) {
-        console.error("[izipay] aviso cobrado sin entrada: no hay destinatarios (PAYMENT_ALERT_EMAILS ni usuarios ADMIN/TREASURY)", {
+        console.error("[izipay] aviso cobrado sin entrada: no hay destinatarios (PAYMENT_ALERT_EMAILS ni COMPLAINTS_EMAIL)", {
             orderId: input.orderId,
         })
         return
