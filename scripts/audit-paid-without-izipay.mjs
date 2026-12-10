@@ -19,6 +19,29 @@
 import fs from "node:fs"
 import { neon } from "@neondatabase/serverless"
 
+// Guarda TODO lo impreso en scripts/out/ (gitignored: trae datos de
+// compradores) para revisarlo completo aunque la consola corte la salida.
+import { writeFileSync as __writeOut, mkdirSync as __mkdirOut } from "node:fs"
+import { fileURLToPath as __toPath } from "node:url"
+const __outLines = []
+const __origLog = console.log
+console.log = (...args) => {
+    __origLog(...args)
+    __outLines.push(args.map(String).join(" "))
+}
+process.on("exit", () => {
+    const dir = __toPath(new URL("./out/", import.meta.url))
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")
+    const file = `${dir}audit-paid-without-izipay-${stamp}.txt`
+    try {
+        __mkdirOut(dir, { recursive: true })
+        __writeOut(file, __outLines.join("\n") + "\n", "utf8")
+        __origLog(`\n📄 Salida completa guardada en: ${file}`)
+    } catch (e) {
+        console.error("No se pudo guardar la salida:", e)
+    }
+})
+
 const PAID_STATES = new Set(["ABONADA", "DEPOSITADA", "AUTORIZADA"])
 
 const args = process.argv.slice(2)
