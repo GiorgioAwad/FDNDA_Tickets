@@ -11,7 +11,7 @@
  * transacciones del periodo y correr scripts/match-izipay-charged.ts <csv>, que
  * cruza TODAS las autorizadas contra la BD.
  *
- * También lista las órdenes CANCELLED marcadas "Revision manual": desde el fix,
+ * También lista las CANCELLED con "Revision manual" Y pago aprobado (code 00): desde el fix,
  * un pago aprobado que no se pudo emitir (p. ej. sin cupo) queda así.
  *
  * Usa el driver HTTP de Neon (443): corre igual desde la oficina (5432 bloqueado).
@@ -73,6 +73,17 @@ const pedido = (id) => id.replace(/[^a-zA-Z0-9]/g, "").slice(-15).toLowerCase()
 const limaTime = (d) =>
     new Date(d).toLocaleString("es-PE", { timeZone: "America/Lima", hour12: false })
 
+// Las columnas de fecha son "timestamp" sin zona guardado en UTC, y el driver
+// las parsea como hora LOCAL de la máquina: se rearman como UTC antes de pasar
+// a hora Lima (si no, en una PC de Lima salen +5 h).
+const dbTime = (value) => {
+    if (!value) return "-"
+    const x = value instanceof Date ? value : new Date(value)
+    return limaTime(
+        new Date(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate(), x.getHours(), x.getMinutes(), x.getSeconds()))
+    )
+}
+
 console.log(`DB destino: ${host}`)
 console.log(`Periodo: ${limaTime(since)} -> ${limaTime(until)} (hora Lima)\n`)
 
@@ -115,20 +126,27 @@ const rows = await sql`
                                          WHERE oi3."orderId" = c.id))  AS rebought
   FROM c
   JOIN users u ON u.id = c."userId"
-  WHERE c."paymentNeedsReview" = true
+  -- "Revision manual" a secas NO es cobro: la reconciliación también marca así
+  -- carritos abandonados que no pudo confirmar. Solo cuenta con code 00 (lo
+  -- que guarda el fix al no poder emitir un pago aprobado).
+  WHERE (c."paymentNeedsReview" = true AND c.code = '00')
      OR (c.code IS NOT NULL AND c.code NOT IN ('00', '021'))
      OR c.kr_status IN ('UNPAID', 'CANCELLED', 'ABANDONED', 'ERROR')
   ORDER BY c."createdAt" DESC
 `
 
-const flagged = rows.filter((r) => r.paymentNeedsReview)
-const refused = rows.filter((r) => !r.paymentNeedsReview)
+const flagged = rows.filter((r) => r.paymentNeedsReview && r.code === "00")
+const refused = rows.filter((r) => !(r.paymentNeedsReview && r.code === "00"))
+// Primero las que NO volvieron a comprar: si se les cobró, están sin entrada
+// (el caso de #5UL1AIVZ). Las que recompraron solo arriesgan cobro doble.
+const refusedNoRebuy = refused.filter((r) => !r.rebought)
+const refusedRebought = refused.filter((r) => r.rebought)
 
 const print = (r) => {
     const code = r.id.slice(-8).toUpperCase()
     console.log("──────────────────────────────────────────")
     console.log(`  #${code}  ${r.user_name} <${r.user_email}>   S/${Number(r.totalAmount)}`)
-    console.log(`  Creada: ${limaTime(r.createdAt)}   Cancelada: ${limaTime(r.updatedAt)}`)
+    console.log(`  Creada: ${dbTime(r.createdAt)}   Cancelada: ${dbTime(r.updatedAt)}`)
     console.log(`  Ítems: ${r.items ?? "-"}`)
     console.log(`  Rechazo: code=${r.code ?? "-"} ${r.kr_status ?? ""} via=${r.source ?? "redirect"}  ${r.message ?? ""}`)
     console.log(`  >> Buscar en Izipay (Estado=Autorizada) Número de pedido: ${pedido(r.id)}`)
@@ -138,17 +156,22 @@ const print = (r) => {
 }
 
 console.log("══════════════════════════════════════════")
-console.log(`🚨 CANCELLED con "Revision manual" (pago aprobado que no se pudo emitir): ${flagged.length}`)
-console.log(`🔎 CANCELLED por rechazo (candidatas, verificar en Izipay): ${refused.length}`)
+console.log(`🚨 Pago aprobado que no se pudo emitir (Revision manual + code 00): ${flagged.length}`)
+console.log(`🔎 Canceladas por rechazo SIN recompra (revisar primero en Izipay): ${refusedNoRebuy.length}`)
+console.log(`   Canceladas por rechazo que luego recompraron (riesgo de cobro doble): ${refusedRebought.length}`)
 console.log("══════════════════════════════════════════")
 
 if (flagged.length) {
-    console.log("\n=== REVISIÓN MANUAL (cobradas según Izipay firmado) ===")
+    console.log("\n=== PAGO APROBADO SIN EMITIR (recuperar o reembolsar) ===")
     flagged.forEach(print)
 }
-if (refused.length) {
-    console.log("\n=== CANDIDATAS (rechazadas; solo es caso si el MISMO pedido figura Autorizada en Izipay) ===")
-    refused.forEach(print)
+if (refusedNoRebuy.length) {
+    console.log("\n=== RECHAZADAS SIN RECOMPRA (es caso si el MISMO pedido figura Autorizada en Izipay) ===")
+    refusedNoRebuy.forEach(print)
+}
+if (refusedRebought.length) {
+    console.log("\n=== RECHAZADAS QUE RECOMPRARON (solo si el pedido figura Autorizada: cobro doble -> reembolsar) ===")
+    refusedRebought.forEach(print)
 }
 
 console.log(`

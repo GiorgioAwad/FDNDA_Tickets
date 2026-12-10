@@ -60,6 +60,17 @@ if (!process.env.DATABASE_URL) {
 const since = new Date(`${arg("desde")}T00:00:00-05:00`)
 const until = arg("hasta") ? new Date(`${arg("hasta")}T23:59:59-05:00`) : new Date()
 const limaTime = (d) => new Date(d).toLocaleString("es-PE", { timeZone: "America/Lima", hour12: false })
+
+// Las columnas de fecha son "timestamp" sin zona guardado en UTC, y el driver
+// las parsea como hora LOCAL de la máquina: se rearman como UTC antes de pasar
+// a hora Lima (si no, en una PC de Lima salen +5 h).
+const dbTime = (value) => {
+    if (!value) return "-"
+    const x = value instanceof Date ? value : new Date(value)
+    return limaTime(
+        new Date(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate(), x.getHours(), x.getMinutes(), x.getSeconds()))
+    )
+}
 const pedido = (id) => id.replace(/[^a-zA-Z0-9]/g, "").slice(-15).toLowerCase()
 
 // --- CSV de Izipay: pedidos cobrados -> montos
@@ -130,7 +141,7 @@ console.log("══════════════════════�
 for (const o of missing) {
     console.log("──────────────────────────────────────────")
     console.log(`  #${o.id.slice(-8).toUpperCase()}  ${o.user_name} <${o.user_email}>   S/${Number(o.totalAmount)}  tickets=${o.tickets}`)
-    console.log(`  Pagada: ${limaTime(o.paidAt ?? o.createdAt)}   vía=${o.source ?? "-"}   tx=${o.providerTransactionId ?? "-"}`)
+    console.log(`  Pagada: ${dbTime(o.paidAt ?? o.createdAt)}   vía=${o.source ?? "-"}   tx=${o.providerTransactionId ?? "-"}`)
     console.log(`  Ítems: ${o.items ?? "-"}`)
     console.log(`  Pedido Izipay: ${pedido(o.id)}${o.providerOrderNumber ? ` / ${o.providerOrderNumber}` : ""}`)
 }

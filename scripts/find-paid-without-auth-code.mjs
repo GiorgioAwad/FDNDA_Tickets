@@ -57,6 +57,17 @@ const arg = (name) =>
 const since = arg("desde") ? new Date(`${arg("desde")}T00:00:00-05:00`) : new Date("2000-01-01T00:00:00Z")
 const until = arg("hasta") ? new Date(`${arg("hasta")}T23:59:59-05:00`) : new Date()
 const limaTime = (d) => new Date(d).toLocaleString("es-PE", { timeZone: "America/Lima", hour12: false })
+
+// Las columnas de fecha son "timestamp" sin zona guardado en UTC, y el driver
+// las parsea como hora LOCAL de la máquina: se rearman como UTC antes de pasar
+// a hora Lima (si no, en una PC de Lima salen +5 h).
+const dbTime = (value) => {
+    if (!value) return "-"
+    const x = value instanceof Date ? value : new Date(value)
+    return limaTime(
+        new Date(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate(), x.getHours(), x.getMinutes(), x.getSeconds()))
+    )
+}
 const pedido = (id) => id.replace(/[^a-zA-Z0-9]/g, "").slice(-15).toLowerCase()
 const host = (() => {
     try {
@@ -133,7 +144,7 @@ console.log("══════════════════════�
 const print = (r) => {
     console.log("──────────────────────────────────────────")
     console.log(`  #${r.id.slice(-8).toUpperCase()}  ${r.user_name} <${r.user_email}>   S/${Number(r.totalAmount)}  tickets=${r.tickets}`)
-    console.log(`  Pagada: ${limaTime(r.paidAt ?? r.createdAt)}   vía=${r.no_response ? "(sin providerResponse)" : r.source ?? "redirect"}   tx=${r.providerTransactionId ?? "-"}`)
+    console.log(`  Pagada: ${dbTime(r.paidAt ?? r.createdAt)}   vía=${r.no_response ? "(sin providerResponse)" : r.source ?? "redirect"}   tx=${r.providerTransactionId ?? "-"}`)
     console.log(`  Ítems: ${r.items ?? "-"}`)
     console.log(`  >> Buscar en Izipay Número de pedido: ${pedido(r.id)}${r.providerOrderNumber && r.providerOrderNumber.toLowerCase() !== pedido(r.id) ? ` (o ${r.providerOrderNumber})` : ""}`)
 }
