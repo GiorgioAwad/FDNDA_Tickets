@@ -298,6 +298,21 @@ export function verifyIzipayWebCoreSignature(
     return timingSafeEqualString(paymentResponse.signature, expectedSignature)
 }
 
+// Puerta obligatoria para avisos de pago que llegan al servidor (webhook Web
+// Core, redirect-result). Sin firma = NO verificado: antes las rutas solo
+// verificaban "si venía firma", y un POST sin firma con code "00" emitía
+// entradas gratis. Medido en prod 2026-12-10: los 57 avisos reales traen
+// payloadHttp + signature y verifican.
+export function isVerifiedIzipaySdkPayment(
+    payloadHttp: string | undefined,
+    signature: string | undefined
+): boolean {
+    if (!payloadHttp || !signature) {
+        return false
+    }
+    return verifyIzipaySdkSignature(payloadHttp, signature)
+}
+
 export function verifyIzipaySdkSignature(
     payloadHttp: string,
     signature: string

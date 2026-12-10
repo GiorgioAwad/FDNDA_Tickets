@@ -2,8 +2,8 @@ import { NextRequest, NextResponse } from "next/server"
 import { Prisma } from "@prisma/client"
 import {
     isIzipayPaymentApproved,
+    isVerifiedIzipaySdkPayment,
     parseIzipaySdkPaymentResponse,
-    verifyIzipaySdkSignature,
 } from "@/lib/izipay"
 import { acquireLock, releaseLock } from "@/lib/cache"
 import { cancelIzipayOrder, fulfillIzipayOrder, resolveIzipayOrderId } from "@/lib/izipay-payment"
@@ -124,19 +124,28 @@ export async function POST(request: NextRequest) {
         )
     }
 
-    if (signature) {
-        const isValid = verifyIzipaySdkSignature(parsed.payloadHttp, signature)
-        if (!isValid) {
-            return NextResponse.redirect(
-                buildRedirectUrl(
-                    request,
-                    "/checkout/cancel",
-                    parsed.orderId,
-                    "La firma de Izipay no es valida"
-                ),
-                { status: 303 }
-            )
-        }
+    // Firma OBLIGATORIA: sin ella no se emite ni se cancela nada (antes un POST
+    // sin firma con code "00" emitía entradas gratis). Al comprador se lo manda
+    // a la pantalla de "procesando": si pagó de verdad, el aviso firmado de
+    // Izipay (webhook) o /validate confirma la orden y esa pantalla lo detecta.
+    if (!isVerifiedIzipaySdkPayment(parsed.payloadHttp, signature)) {
+        console.error("[izipay/redirect-result] respuesta sin firma valida: no se procesa", {
+            orderId: parsed.orderId,
+            code: parsed.code,
+            hasSignature: Boolean(signature),
+        })
+        const unverifiedOrderId = await resolveIzipayOrderId(parsed.orderId)
+        return NextResponse.redirect(
+            buildRedirectUrl(
+                request,
+                unverifiedOrderId ? "/checkout/success" : "/checkout/cancel",
+                unverifiedOrderId ?? parsed.orderId,
+                unverifiedOrderId
+                    ? "Estamos confirmando tu pago con Izipay. Te avisaremos por correo."
+                    : "No se pudo confirmar la respuesta de Izipay"
+            ),
+            { status: 303 }
+        )
     }
 
     // Resolve Izipay's merchant order number to our internal order ID
@@ -167,9 +176,8 @@ export async function POST(request: NextRequest) {
                     orderId: resolvedOrderId,
                     providerRef: parsed.transactionId,
                     providerResponse,
-                    // Si vino firma se verificó arriba; sin firma no se reactiva
-                    // una orden ya cancelada.
-                    signatureVerified: Boolean(signature),
+                    // firma verificada arriba (sin firma no se llega aquí).
+                    signatureVerified: true,
                 })
 
                 if (!result.success) {

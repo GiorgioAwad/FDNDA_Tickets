@@ -3,10 +3,10 @@ import { Prisma } from "@prisma/client"
 import {
     isIzipayCommunicationError,
     isIzipayPaymentApproved,
+    isVerifiedIzipaySdkPayment,
     parseEmbeddedAnswer,
     parseIzipaySdkPaymentResponse,
     verifyEmbeddedIpnHash,
-    verifyIzipaySdkSignature,
     verifyIzipayWebhookSignature,
     type IzipayWebhookPayload,
 } from "@/lib/izipay"
@@ -192,7 +192,15 @@ async function handleWebCoreNotification(body: Record<string, unknown>): Promise
         )
     }
 
-    if (signature && !verifyIzipaySdkSignature(parsed.payloadHttp, signature)) {
+    // Firma OBLIGATORIA: sin ella cualquiera podía postear code "00" con su
+    // propio nº de pedido y recibir entradas gratis. Los avisos reales de
+    // Izipay siempre la traen (57/57 medidos en prod el 2026-12-10).
+    if (!isVerifiedIzipaySdkPayment(parsed.payloadHttp, signature)) {
+        console.error("[izipay-webhook] aviso Web Core sin firma valida: descartado", {
+            orderId: parsed.orderId,
+            code: parsed.code,
+            hasSignature: Boolean(signature),
+        })
         return NextResponse.json(
             { success: false, error: "Invalid signature" },
             { status: 401 }
@@ -238,9 +246,8 @@ async function handleWebCoreNotification(body: Record<string, unknown>): Promise
                 providerOrderNumber: parsed.orderId,
                 providerTransactionId: parsed.transactionId,
                 providerResponse,
-                // Si vino firma se verificó arriba (401 si no cuadra); sin firma
-                // no se reactiva una orden ya cancelada.
-                signatureVerified: Boolean(signature),
+                // firma verificada arriba (401 si falta o no cuadra).
+                signatureVerified: true,
             })
 
             if (!result.success) {
