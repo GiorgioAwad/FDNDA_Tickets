@@ -2,6 +2,14 @@ import { Prisma } from "@prisma/client"
 import { prisma } from "@/lib/prisma"
 import { fulfillPaidOrder, type FulfillOrderResult } from "@/lib/order-fulfillment"
 import { decideIzipayPaidHandling } from "@/lib/izipay-paid-recovery"
+import { acquireLockWithStatus, releaseLock } from "@/lib/cache"
+import { sendTransactionalEmail } from "@/lib/email-provider"
+import { resolveEmailBaseUrl } from "@/lib/email-url"
+import {
+    buildPaidWithoutTicketAlert,
+    extractIzipayAuthCode,
+    parseAlertRecipients,
+} from "@/lib/payment-alert-email"
 import { onTicketSold } from "@/lib/cached-queries"
 import { isPoolBagTicketType } from "@/lib/pool-bag"
 import { releaseTicketTypeDateInventory } from "@/lib/ticket-date-inventory"
@@ -199,6 +207,122 @@ async function flagPaidCancelledOrderForReview(
             orderId: input.orderId,
             flagError,
         })
+    }
+
+    try {
+        await notifyTeamPaidWithoutTicket(input, reason)
+    } catch (alertError) {
+        // El aviso nunca debe romper el manejo del pago.
+        console.error("[izipay] no se pudo enviar el aviso de cobrado sin entrada", {
+            orderId: input.orderId,
+            alertError,
+        })
+    }
+}
+
+// Izipay reintenta el aviso (IPN) varias veces cuando respondemos error: un
+// solo correo por orden durante 7 días.
+const PAID_WITHOUT_TICKET_ALERT_TTL_SECONDS = 7 * 24 * 60 * 60
+
+// Destinatarios: PAYMENT_ALERT_EMAILS (coma o ;) si está definida; si no, todos
+// los usuarios ADMIN y TREASURY (se administran desde el panel, sin tocar código).
+async function resolvePaymentAlertRecipients(): Promise<string[]> {
+    const configured = parseAlertRecipients(process.env.PAYMENT_ALERT_EMAILS)
+    if (configured.length > 0) {
+        return configured
+    }
+    const staff = await prisma.user.findMany({
+        where: { role: { in: ["ADMIN", "TREASURY"] } },
+        select: { email: true },
+    })
+    return parseAlertRecipients(staff.map((user) => user.email).join(","))
+}
+
+async function notifyTeamPaidWithoutTicket(
+    input: {
+        orderId: string
+        providerResponse: Prisma.InputJsonValue
+        providerOrderNumber?: string
+        providerTransactionId?: string
+    },
+    reason: unknown
+) {
+    const dedup = await acquireLockWithStatus(
+        `alert:paid-without-ticket:${input.orderId}`,
+        PAID_WITHOUT_TICKET_ALERT_TTL_SECONDS
+    )
+    // "busy" = ya se avisó. Si el lock no está disponible, mejor un correo
+    // repetido que ninguno.
+    if (dedup === "busy") {
+        return
+    }
+
+    const recipients = await resolvePaymentAlertRecipients()
+    if (recipients.length === 0) {
+        console.error("[izipay] aviso cobrado sin entrada: no hay destinatarios (PAYMENT_ALERT_EMAILS ni usuarios ADMIN/TREASURY)", {
+            orderId: input.orderId,
+        })
+        return
+    }
+
+    const order = await prisma.order.findUnique({
+        where: { id: input.orderId },
+        select: {
+            totalAmount: true,
+            buyerName: true,
+            buyerEmail: true,
+            buyerPhone: true,
+            user: { select: { name: true, email: true, phone: true } },
+            orderItems: {
+                select: {
+                    quantity: true,
+                    ticketType: { select: { name: true, event: { select: { title: true } } } },
+                    merchVariant: { select: { size: true, product: { select: { name: true } } } },
+                },
+            },
+        },
+    })
+
+    const items = (order?.orderItems ?? []).map((item) => {
+        if (item.ticketType) {
+            const event = item.ticketType.event?.title
+            return `${item.quantity}x ${item.ticketType.name}${event ? ` (${event})` : ""}`
+        }
+        if (item.merchVariant) {
+            const size = item.merchVariant.size ? ` talla ${item.merchVariant.size}` : ""
+            return `${item.quantity}x ${item.merchVariant.product.name}${size} (merch)`
+        }
+        return `${item.quantity}x ?`
+    })
+
+    const { subject, html } = buildPaidWithoutTicketAlert({
+        orderId: input.orderId,
+        buyerName: order?.user.name || order?.buyerName || null,
+        buyerEmail: order?.user.email || order?.buyerEmail || null,
+        buyerPhone: order?.buyerPhone || order?.user.phone || null,
+        totalAmount: Number(order?.totalAmount ?? 0),
+        items,
+        providerOrderNumber: input.providerOrderNumber,
+        providerTransactionId: input.providerTransactionId,
+        authCode: extractIzipayAuthCode(input.providerResponse),
+        reason: reason instanceof Error ? reason.message : String(reason ?? "desconocido"),
+        appUrl: resolveEmailBaseUrl(),
+    })
+
+    const results = await Promise.allSettled(
+        recipients.map((to) => sendTransactionalEmail({ to, subject, html }))
+    )
+    const failed = results.filter((result) => result.status === "rejected")
+    console.warn("[izipay] aviso cobrado sin entrada enviado", {
+        orderId: input.orderId,
+        recipients: recipients.length,
+        failed: failed.length,
+    })
+    if (failed.length === recipients.length) {
+        // Nadie lo recibió: soltar el lock para que el próximo reintento de
+        // Izipay vuelva a intentar el aviso.
+        await releaseLock(`alert:paid-without-ticket:${input.orderId}`)
+        throw (failed[0] as PromiseRejectedResult).reason
     }
 }
 
