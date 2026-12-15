@@ -33,6 +33,8 @@ import {
     reserveTicketTypeDateInventory,
 } from "@/lib/ticket-date-inventory"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
+import { assertMembershipSlotCapacityForScheduleChange } from "@/lib/membership-slot-inventory"
+import { describeSlotCapacityErrorForAdmin, MembershipSlotCapacityExceededError } from "@/lib/membership-slot-capacity"
 
 export const dynamic = "force-dynamic"
 export const runtime = "nodejs"
@@ -57,6 +59,7 @@ export async function POST(
             preview?: boolean
             allowOverCapacity?: boolean
             eventTicketsScope?: boolean
+            settlement?: unknown
             // Contrato con la UI (Tarea 10), igual que en schedule/route.ts: la
             // huella (`plan.fingerprint`) que la respuesta de preview le
             // devolvio al admin. Al confirmar, la ruta la reenvia tal cual y ES
@@ -132,6 +135,8 @@ export async function POST(
             scheduleInput: body.selection ?? null,
             allowOverCapacity: body.allowOverCapacity === true,
             allowAnySameEventTicket: body.eventTicketsScope === true,
+            preview: isPreview,
+            settlement: body.settlement,
         }
 
         const plan = planMembershipChange(snapshot, intent)
@@ -139,6 +144,11 @@ export async function POST(
             return NextResponse.json({ success: false, blockers: plan.blockers }, { status: 409 })
         }
         if (isPreview) {
+            if (plan.after.frequencyChange && plan.writes.ticket.membershipSchedule) {
+                await assertMembershipSlotCapacityForScheduleChange(
+                    prisma, targetTicketTypeId, ticketId, plan.writes.ticket.membershipSchedule
+                )
+            }
             return NextResponse.json({ success: true, data: { plan } })
         }
 
@@ -150,6 +160,14 @@ export async function POST(
         // un solo carnet movido.
         const appliedPlan = await prisma.$transaction(async (tx) => {
             await lockMembershipTicket(tx, ticketId)
+            if (plan.after.frequencyChange) {
+                // Mantener ambas tarifas estables desde la relectura hasta mover los cupos.
+                await tx.$queryRaw`
+                    SELECT id FROM ticket_types
+                    WHERE id IN (${record.ticketTypeId}, ${targetTicketTypeId})
+                    ORDER BY id FOR UPDATE
+                `
+            }
 
             const [fresh, freshTarget] = await Promise.all([
                 tx.ticket.findUnique({ where: { id: ticketId }, include: membershipChangeInclude }),
@@ -168,9 +186,8 @@ export async function POST(
             if (!freshPlan.ok) {
                 throw new MembershipChangeAbort(freshPlan.blockers.map((b) => b.message).join(" "))
             }
-            // La huella que el admin realmente vio (enviada por la UI) manda;
-            // la recalculada en este mismo POST solo es respaldo si no vino.
-            const expectedFingerprint = body.fingerprint ?? plan.fingerprint
+            // Cambiar la frecuencia exige la huella de la vista previa.
+            const expectedFingerprint = body.fingerprint ?? (freshPlan.after.frequencyChange ? null : plan.fingerprint)
             if (freshPlan.fingerprint !== expectedFingerprint) {
                 throw new MembershipChangeAbort(
                     ADMIN_MESSAGES.staleTicket
@@ -242,6 +259,9 @@ export async function POST(
 
         return NextResponse.json({ success: true, data: { plan: appliedPlan } })
     } catch (error) {
+        if (error instanceof MembershipSlotCapacityExceededError) {
+            return NextResponse.json({ success: false, error: describeSlotCapacityErrorForAdmin(error) }, { status: 409 })
+        }
         if (error instanceof MembershipChangeAbort) {
             return NextResponse.json({ success: false, error: error.message }, { status: 409 })
         }

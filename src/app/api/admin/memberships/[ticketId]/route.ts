@@ -16,6 +16,7 @@ import {
     scheduleSelectionToInput,
 } from "@/lib/membership-schedule"
 import {
+    equivalenceBlockers,
     isMembershipTicketType,
     NOT_A_MEMBERSHIP_ERROR,
     PROVIDERS_SIN_BOLETA,
@@ -235,41 +236,34 @@ export async function GET(
                   }
                 : { kind: "boleta" as const, invoiceNumber: issuedInvoice?.invoiceNumber ?? null }
 
-        // Destinos posibles: mismo evento (franja = tipo, VMT) y otros eventos
-        // de membresia (cambio de sede). La equivalencia la valida el
-        // planificador; aqui se listan candidatos para que la UI no ofrezca
-        // basura.
-        const candidateTypes = await prisma.ticketType.findMany({
+        // Solo se amplía la búsqueda de frecuencias en el evento actual.
+        // La ficha y el planificador comparten las reglas de compatibilidad.
+        const sourceType = toTicketTypeSnapshot(record.ticketType)
+        const candidates = await prisma.ticketType.findMany({
             where: {
                 id: { not: record.ticketTypeId },
                 isActive: true,
                 ...(eventTicketsScope ? { eventId: record.eventId } : {}),
-                monthlyClassLimit: record.ticketType.monthlyClassLimit,
                 membershipDurationMonths: record.ticketType.membershipDurationMonths,
                 isPackage: record.ticketType.isPackage,
                 packageDaysCount: record.ticketType.packageDaysCount,
                 capacityByDate: record.ticketType.capacityByDate,
                 allowMultipleDailyScans: record.ticketType.allowMultipleDailyScans,
-                membershipScheduleKey: record.ticketType.membershipScheduleKey,
-                // Mismo criterio que equivalenceBlockers: precio y codigos ABIO
-                // solo se exigen iguales dentro del evento. Otra sede factura
-                // con sus codigos, y una diferencia de precio la gestiona el
-                // equipo con el cliente (la UI la muestra).
                 OR: [
+                    { eventId: record.eventId },
                     {
-                        eventId: record.eventId,
-                        price: record.ticketType.price,
-                        servilexSucursalCode: record.ticketType.servilexSucursalCode,
-                        servilexServiceCode: record.ticketType.servilexServiceCode,
-                        servilexDisciplineCode: record.ticketType.servilexDisciplineCode,
-                        servilexPoolCode: record.ticketType.servilexPoolCode,
+                        monthlyClassLimit: record.ticketType.monthlyClassLimit,
+                        membershipScheduleKey: record.ticketType.membershipScheduleKey,
                     },
-                    { eventId: { not: record.eventId } },
                 ],
             },
             select: ticketTypeSnapshotSelect,
             orderBy: [{ event: { title: "asc" } }, { name: "asc" }],
         })
+
+        const candidateTypes = candidates.filter(type =>
+            equivalenceBlockers(sourceType, toTicketTypeSnapshot(type)).length === 0
+        )
 
         const history = await prisma.membershipAdminChange.findMany({
             where: { ticketId },
@@ -305,7 +299,7 @@ export async function GET(
                     title: record.event.title,
                     sucursalCode,
                 },
-                ticketType: toTicketTypeSnapshot(record.ticketType),
+                ticketType: sourceType,
                 order: {
                     id: record.order.id,
                     status: record.order.status,

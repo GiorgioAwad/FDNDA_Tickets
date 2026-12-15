@@ -1,6 +1,7 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 import {
+    equivalenceBlockers,
     planMembershipChange,
     buildMembershipChangeFingerprint,
     getAttendeeMatricula,
@@ -702,6 +703,136 @@ test("TRANSFER sin boleta a con boleta se permite en venta presencial", () => {
     snapshot.sourceType = { ...VIDENA_PLATA_TYPE, servilexEnabled: false }
     const plan = transferPlan(snapshot, { ...CDM_PLATA_TYPE, servilexEnabled: true })
     assert.equal(plan.ok, true, plan.ok ? "" : JSON.stringify(plan.blockers))
+})
+
+const twiceWeekly: MembershipTicketTypeSnapshot = {
+    ...VIDENA_BRONCE_TYPE,
+    id: "tt-videna-bronce-2",
+    name: "BRONCE 2 veces",
+    membershipScheduleKey: "BRONCE_2X",
+    monthlyClassLimit: 8,
+    price: 989.90,
+    servilexServiceCode: "K52",
+}
+const twiceSchedule = { category: "NINOS", frequency: "MJ", hours: { main: "16:00-17:00" } }
+const refund = { confirmed: true, operation: "REFUND", amountCents: 10010, reference: "  DEV-291  " }
+const downgrade = {
+    kind: "TRANSFER" as const,
+    targetType: twiceWeekly,
+    scheduleInput: twiceSchedule,
+}
+
+test("3 a 2 veces: permite previsualizar y exige el reembolso exacto al aplicar", () => {
+    const snapshot = baseSnapshot()
+    assert.deepEqual(equivalenceBlockers(snapshot.sourceType, twiceWeekly), [])
+    const preview = planMembershipChange(snapshot, { ...downgrade, preview: true })
+    assert.ok(preview.ok, JSON.stringify(preview))
+    assert.equal(preview.after.frequencyChange?.operation, "REFUND")
+    assert.equal(preview.after.frequencyChange?.amountCents, 10010)
+    assert.equal(preview.after.frequencyChange?.reference, undefined)
+    for (const settlement of [
+        undefined, true, { ...refund, confirmed: false }, { ...refund, confirmed: "true" },
+        { ...refund, operation: "PAYMENT" }, { ...refund, amountCents: 10009 },
+        { ...refund, reference: "   " }, { ...refund, reference: "x".repeat(121) },
+    ]) {
+        const rejected = planMembershipChange(snapshot, { ...downgrade, settlement })
+        assert.ok(!rejected.ok && rejected.blockers.some(b => b.code === "SETTLEMENT_REQUIRED"))
+    }
+    const result = planMembershipChange(snapshot, { ...downgrade, settlement: refund })
+    assert.ok(result.ok)
+    assert.equal(result.fingerprint, preview.fingerprint)
+    assert.equal(result.after.frequencyChange?.reference, "DEV-291")
+    assert.equal(result.writes.ticket.ticketTypeId, twiceWeekly.id)
+    assert.equal(result.writes.ticket.membershipSchedule?.sessions.length, 2)
+    assert.equal(result.writes.orderItem.ticketTypeId, twiceWeekly.id)
+    assert.equal(result.writes.soldDecrementTypeId, snapshot.sourceType.id)
+    assert.equal(result.writes.soldIncrementTypeId, twiceWeekly.id)
+})
+
+test("2 a 3 veces desde Cupos: exige el pago incluso con la orden original pagada", () => {
+    const snapshot = baseSnapshot()
+    const previous = planMembershipChange(snapshot, { ...downgrade, settlement: refund })
+    assert.ok(previous.ok)
+    snapshot.sourceType = twiceWeekly
+    snapshot.ticket.ticketTypeId = snapshot.orderItem.ticketTypeId = twiceWeekly.id
+    snapshot.ticket.membershipSchedule = previous.writes.ticket.membershipSchedule
+    snapshot.orderItem.unitPrice = VIDENA_BRONCE_TYPE.price
+    const upgrade = {
+        kind: "TRANSFER" as const,
+        allowAnySameEventTicket: true,
+        targetType: VIDENA_BRONCE_TYPE,
+        scheduleInput: { category: "NINOS", frequency: "LMV", hours: { main: "16:00-17:00" } },
+    }
+    for (const settlement of [undefined, refund]) {
+        const rejected = planMembershipChange(snapshot, { ...upgrade, settlement })
+        assert.ok(!rejected.ok && rejected.blockers.some(b => b.code === "SETTLEMENT_REQUIRED"))
+    }
+    const result = planMembershipChange(snapshot, {
+        ...upgrade,
+        settlement: { confirmed: true, operation: "PAYMENT", amountCents: 10010, reference: "OP-123" },
+    })
+    assert.ok(result.ok, JSON.stringify(result))
+    assert.equal(result.after.frequencyChange?.operation, "PAYMENT")
+    assert.equal(result.after.frequencyChange?.fromWeekly, 2)
+    assert.equal(result.after.frequencyChange?.toWeekly, 3)
+    assert.equal(result.after.frequencyChange?.reference, "OP-123")
+    assert.equal(result.writes.ticket.membershipSchedule?.sessions.length, 3)
+    assert.ok(Array.isArray(snapshot.orderItem.attendeeData))
+    assert.deepEqual(result.writes.orderItem.attendeeData, [{
+        ...snapshot.orderItem.attendeeData[0], membershipSchedule: result.writes.ticket.membershipSchedule,
+    }])
+})
+
+test("cambio de frecuencia conserva duración, sede, disciplina, cupos y validación del horario", () => {
+    const snapshot = baseSnapshot()
+    for (const target of [
+        { membershipDurationMonths: 12 }, { eventId: "otro" }, { servilexDisciplineCode: "99" },
+        { servilexPoolCode: "03" }, { membershipScheduleKey: "INEXISTENTE" },
+        { price: 1200 }, { monthlyClassLimit: null }, { eventCategory: "EVENTO" },
+    ]) {
+        assert.ok(equivalenceBlockers(snapshot.sourceType, { ...twiceWeekly, ...target }).length > 0)
+    }
+    const full = planMembershipChange(snapshot, {
+        ...downgrade, targetType: { ...twiceWeekly, capacity: twiceWeekly.sold }, settlement: refund,
+    })
+    assert.ok(!full.ok && full.blockers.some(b => b.code === "TARGET_FULL"))
+    const missing = planMembershipChange(snapshot, { ...downgrade, scheduleInput: null, settlement: refund })
+    assert.ok(!missing.ok && missing.blockers.some(b => b.code === "SCHEDULE_REQUIRED"))
+    const samePrice = planMembershipChange(snapshot, {
+        ...downgrade, targetType: { ...twiceWeekly, price: snapshot.sourceType.price },
+    })
+    assert.ok(samePrice.ok && samePrice.after.frequencyChange?.operation === "NONE")
+})
+
+test("verano 2027: solo cambia el carnet elegido en una compra familiar y mantiene los importes originales", () => {
+    const snapshot = familySnapshot()
+    snapshot.sourceType = { ...snapshot.sourceType, membershipScheduleKey: "VERANO_2027_3X", membershipDurationMonths: 2 }
+    snapshot.ticket.monthlySchedules = [{ monthIndex: 1, selection: snapshot.ticket.membershipSchedule }]
+    const result = planMembershipChange(snapshot, {
+        ...downgrade,
+        targetType: { ...twiceWeekly, membershipScheduleKey: "VERANO_2027_2X", membershipDurationMonths: 2 },
+        settlement: refund,
+    })
+    assert.ok(result.ok, JSON.stringify(result))
+    const split = result.writes.orderItemSplit
+    assert.ok(split && split.target.mode === "CREATE")
+    assert.equal(split.target.unitPrice, 1090)
+    assert.deepEqual(split.source.attendeeData, [HERMANO_A])
+    assert.deepEqual(split.target.attendeeData, [{ ...HERMANO_B, membershipSchedule: result.writes.ticket.membershipSchedule }])
+    assert.equal(result.writes.ticket.membershipSchedule?.profileKey, "VERANO_2027_2X")
+    assert.deepEqual(result.writes.monthlySchedules, { deleteFromIndex: 0 })
+})
+
+test("la vista previa queda obsoleta si cambian las tarifas, las clases o el carnet", () => {
+    const snapshot = baseSnapshot()
+    const fingerprint = buildMembershipChangeFingerprint(snapshot, downgrade)
+    for (const target of [{ price: 999 }, { monthlyClassLimit: 9 }]) {
+        assert.notEqual(buildMembershipChangeFingerprint(snapshot, {
+            ...downgrade, targetType: { ...twiceWeekly, ...target },
+        }), fingerprint)
+    }
+    snapshot.ticket.id = "otro"
+    assert.notEqual(buildMembershipChangeFingerprint(snapshot, downgrade), fingerprint)
 })
 
 test("TRANSFER dentro del mismo evento sigue exigiendo el mismo servicio ABIO", () => {

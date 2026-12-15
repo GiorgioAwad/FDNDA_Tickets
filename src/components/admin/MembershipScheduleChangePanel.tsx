@@ -158,8 +158,8 @@ export function MembershipScheduleChangePanel({
                     Cambiar una entrada
                 </h2>
                 <p className="mt-2 text-sm leading-6 text-slate-600">
-                    Busca a la persona y cambia su horario, días o turno solo entre alternativas
-                    equivalentes disponibles de {eventTitle}.
+                    Busca a la persona para cambiar su horario, días, turno o frecuencia en {eventTitle}.
+                    Si cambia el precio del carnet, verifica el pago o reembolso antes de aplicar el cambio.
                 </p>
             </div>
 

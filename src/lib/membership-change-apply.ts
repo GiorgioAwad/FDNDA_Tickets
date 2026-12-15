@@ -57,6 +57,10 @@ export async function applyMembershipChange(
 ) {
     const { plan, ticketId, orderItemId, actorId, reason } = args
     const { writes } = plan
+    const change = plan.after.frequencyChange
+    if (change && change.amountCents > 0 && !change.reference) {
+        throw new MembershipChangeAbort("Falta confirmar y registrar el pago o reembolso de la diferencia.")
+    }
 
     // El cupo se mueve con guardas en el propio UPDATE: si otro proceso vendio
     // el ultimo lugar entremedio, la fila no se actualiza y se aborta.
