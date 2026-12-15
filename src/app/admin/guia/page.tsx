@@ -23,20 +23,31 @@ const SECTIONS: Section[] = [
                 where: { label: "Membresías", href: "/admin/membresias" },
                 steps: [
                     "Busca al alumno por nombre, DNI o carnet y abre su ficha.",
-                    "En “Cambiar horario, días o modalidad” elige categoría, frecuencia y hora.",
+                    "En “Horario semanal” elige categoría, días y hora para el plan actual.",
                     "Pulsa “Previsualizar”, escribe el motivo y “Aplicar cambio”.",
                 ],
                 notes: [
                     "Funciona también en compras familiares (dos hermanos en una misma compra): solo cambia el alumno de esa ficha.",
                     "Si dice que la franja está llena, sube el cupo en Membresías → Cupos por horario o elige otra hora.",
-                    "En VMT cada horario es un tipo de entrada: usa “Cambiar de horario (tipo de entrada)”.",
+                    "Cuando cada horario es un tipo de entrada, usa “Cambiar horario o frecuencia”.",
                 ],
+            },
+            {
+                title: "Cambiar la cantidad de clases por semana",
+                where: { label: "Membresías", href: "/admin/membresias" },
+                steps: [
+                    "Abre la ficha del alumno y pulsa “Cambiar frecuencia o sede”. En Cupos por horario, usa “Cambiar frecuencia”.",
+                    "Elige otro plan del mismo evento y duración. Selecciona el nuevo horario y pulsa “Previsualizar”.",
+                    "Si hay una diferencia de tarifa, verifica el pago o el reembolso ya realizado, escribe la referencia y marca la confirmación.",
+                    "Escribe el motivo y pulsa “Aplicar cambio”. El carnet conserva su código y el historial registra la operación.",
+                ],
+                notes: ["El panel calcula la diferencia entre las tarifas de ambos planes. El equipo gestiona el dinero por separado y conserva la orden y la boleta originales."],
             },
             {
                 title: "Cambiar de sede (ej. compró VIDENA y asiste a Campo de Marte)",
                 where: { label: "Membresías", href: "/admin/membresias" },
                 steps: [
-                    "Abre la ficha del alumno → “Cambiar de sede”.",
+                    "Abre la ficha del alumno → “Cambiar frecuencia o sede”.",
                     "Elige la sede destino; si su horario no existe allá, elige uno nuevo.",
                     "Previsualiza, escribe el motivo y aplica.",
                 ],

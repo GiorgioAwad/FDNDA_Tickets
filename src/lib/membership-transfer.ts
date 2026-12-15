@@ -31,6 +31,7 @@ import {
     usesTicketDateCapacity,
 } from "@/lib/ticket-date-capacity"
 import { normalizeScheduleSelections } from "@/lib/ticket-schedule"
+import { isSummerMembership } from "@/lib/membership-config"
 
 // ── Snapshot ──────────────────────────────────────────────────────────────────
 
@@ -139,6 +140,8 @@ export type MembershipChangeIntent =
           allowOverCapacity?: boolean
           /** Habilita entradas comunes, pero exclusivamente dentro del mismo evento. */
           allowAnySameEventTicket?: boolean
+          preview?: boolean
+          settlement?: unknown
       }
 
 // ── Resultado ─────────────────────────────────────────────────────────────────
@@ -161,6 +164,19 @@ export type MembershipChangeBlockerCode =
     | "ORDER_PROVIDER_MOCK"
     | "ORDER_ITEM_NOT_INDIVIDUAL"
     | "TARGET_OTHER_EVENT"
+    | "SETTLEMENT_REQUIRED"
+
+export interface FrequencyChange {
+    fromWeekly: number | null
+    toWeekly: number | null
+    fromClasses: number
+    toClasses: number
+    fromPrice: number
+    toPrice: number
+    operation: "PAYMENT" | "REFUND" | "NONE"
+    amountCents: number
+    reference?: string
+}
 
 export interface MembershipChangeBlocker {
     code: MembershipChangeBlockerCode
@@ -185,6 +201,7 @@ export interface MembershipChangeState {
     monthlyNote?: string
     /** Compra familiar: que pasa con los hermanos del mismo item. */
     familyNote?: string
+    frequencyChange?: FrequencyChange
 }
 
 export interface MembershipChangeWrites {
@@ -538,6 +555,7 @@ export function buildMembershipChangeFingerprint(
     intent?: MembershipChangeIntent
 ): string {
     return JSON.stringify({
+        ticketId: snapshot.ticket.id,
         t: snapshot.ticket.status,
         e: snapshot.ticket.eventId,
         tt: snapshot.ticket.ticketTypeId,
@@ -558,6 +576,12 @@ export function buildMembershipChangeFingerprint(
             ? {
                   k: intent.kind,
                   tt: intent.kind === "TRANSFER" ? intent.targetType.id : null,
+                  tariffs: intent.kind === "TRANSFER"
+                      ? [snapshot.sourceType, intent.targetType].map(type => [
+                            type.price, type.monthlyClassLimit, type.membershipDurationMonths,
+                            type.membershipScheduleKey, type.servilexServiceCode,
+                        ])
+                      : undefined,
                   s: normalizeScheduleIntent(intent.scheduleInput),
                   oc: intent.kind === "TRANSFER" ? intent.allowOverCapacity === true : false,
                   ge: intent.kind === "TRANSFER" ? intent.allowAnySameEventTicket === true : false,
@@ -801,30 +825,63 @@ function invoiceBlockers(snapshot: MembershipChangeSnapshot): MembershipChangeBl
     ]
 }
 
-/**
- * Campos en los que el tipo destino debe ser identico para no tocar la boleta.
- *
- * Los codigos ABIO (sucursal, servicio, disciplina, piscina) solo se comparan
- * dentro del MISMO evento: cada sede factura con los suyos, asi que en un
- * cambio de sede nunca coinciden. La boleta ya emitida conserva la sucursal
- * original (igual que scripts/reassign-membership-sites.ts); lo que garantiza
- * que es "el mismo producto" es plan + duracion + clases, que si se exigen
- * siempre.
- *
- * El precio tampoco se exige entre sedes: el equipo comercial gestiona por
- * fuera cualquier diferencia con el cliente (decision 2026-11-30). La orden y
- * la boleta conservan el monto cobrado; la UI avisa la diferencia.
- */
-function equivalenceBlockers(
+// Los planes de una misma academia pueden tener un servicio ABIO diferente
+// para cada frecuencia. Los traslados de sede conservan su regla de plan igual.
+function getFrequencyChange(
     source: MembershipTicketTypeSnapshot,
     target: MembershipTicketTypeSnapshot
+): FrequencyChange | null {
+    if (
+        source.eventId !== target.eventId ||
+        source.eventCategory !== "ACADEMIA" || target.eventCategory !== "ACADEMIA" ||
+        !isMembershipTicketType(source) || !isMembershipTicketType(target) ||
+        !source.monthlyClassLimit || !target.monthlyClassLimit ||
+        isSummerMembership(source.membershipScheduleKey) !== isSummerMembership(target.membershipScheduleKey)
+    ) return null
+
+    // Con catálogo se cuentan los días reales (enero puede tener 6 y 9 clases).
+    // En carnets sin catálogo la franja es el tipo y rige su límite mensual.
+    const weeklyCount = (type: MembershipTicketTypeSnapshot) => {
+        const profile = getMembershipScheduleProfile(type.sucursalCode, type.membershipScheduleKey)
+        const counts = new Set(profile?.categories.flatMap(category =>
+            category.frequencies.map(f => f.dayGroups.reduce((sum, group) => sum + group.weekdays.length, 0))
+        ))
+        return counts.size === 1 ? Array.from(counts)[0] : null
+    }
+    const fromWeekly = weeklyCount(source)
+    const toWeekly = weeklyCount(target)
+    let delta = target.monthlyClassLimit - source.monthlyClassLimit
+    if (source.membershipScheduleKey || target.membershipScheduleKey) {
+        if (!fromWeekly || !toWeekly || (toWeekly - fromWeekly) * delta < 0) return null
+        delta = toWeekly - fromWeekly
+    }
+    // Comparar las tarifas de los dos planes, incluso en cambios sucesivos.
+    // El precio del ítem sigue siendo el de la compra original.
+    const cents = Math.round(target.price * 100) - Math.round(source.price * 100)
+    if (!delta || !Number.isSafeInteger(cents) || cents * delta < 0) return null
+    return {
+        fromWeekly,
+        toWeekly,
+        fromClasses: source.monthlyClassLimit,
+        toClasses: target.monthlyClassLimit,
+        fromPrice: source.price,
+        toPrice: target.price,
+        operation: cents > 0 ? "PAYMENT" : cents < 0 ? "REFUND" : "NONE",
+        amountCents: Math.abs(cents),
+    }
+}
+
+export function equivalenceBlockers(
+    source: MembershipTicketTypeSnapshot,
+    target: MembershipTicketTypeSnapshot,
+    frequencyChange = getFrequencyChange(source, target)
 ): MembershipChangeBlocker[] {
     const crossSite = source.eventId !== target.eventId
     const diffs: string[] = []
-    if (!crossSite && source.price !== target.price) {
+    if (!frequencyChange && !crossSite && source.price !== target.price) {
         diffs.push(`precio (S/ ${source.price} vs S/ ${target.price})`)
     }
-    if (source.monthlyClassLimit !== target.monthlyClassLimit) {
+    if (!frequencyChange && source.monthlyClassLimit !== target.monthlyClassLimit) {
         diffs.push(`clases al mes (${source.monthlyClassLimit} vs ${target.monthlyClassLimit})`)
     }
     if (source.membershipDurationMonths !== target.membershipDurationMonths) {
@@ -838,14 +895,14 @@ function equivalenceBlockers(
     if (source.allowMultipleDailyScans !== target.allowMultipleDailyScans) {
         diffs.push("regla de reingreso")
     }
-    if (source.membershipScheduleKey !== target.membershipScheduleKey) {
+    if (!frequencyChange && source.membershipScheduleKey !== target.membershipScheduleKey) {
         diffs.push(`plan (${source.membershipScheduleKey} vs ${target.membershipScheduleKey})`)
     }
     if (!crossSite) {
         if (source.servilexSucursalCode !== target.servilexSucursalCode) {
             diffs.push("sucursal del servicio")
         }
-        if (source.servilexServiceCode !== target.servilexServiceCode) diffs.push("servicio")
+        if (!frequencyChange && source.servilexServiceCode !== target.servilexServiceCode) diffs.push("servicio")
         if (source.servilexDisciplineCode !== target.servilexDisciplineCode) {
             diffs.push("disciplina")
         }
@@ -855,7 +912,7 @@ function equivalenceBlockers(
     return [
         {
             code: "TARGET_NOT_EQUIVALENT",
-            message: `El destino no es el mismo producto que compró el alumno; cambia: ${diffs.join(", ")}. Como la compra y la boleta no se modifican, solo se puede mover a un plan igual. Si el alumno quiere otro plan, es una venta nueva.`,
+            message: `El destino es incompatible con el carnet actual. Revisa estos datos del plan de destino: ${diffs.join(", ")}.`,
         },
     ]
 }
@@ -910,7 +967,24 @@ function planTransfer(
         })
     }
 
-    blockers.push(...equivalenceBlockers(sourceType, targetType))
+    const frequencyChange = getFrequencyChange(sourceType, targetType)
+    blockers.push(...equivalenceBlockers(sourceType, targetType, frequencyChange))
+    if (frequencyChange && frequencyChange.amountCents > 0 && !intent.preview) {
+        const settlement = asRecord(intent.settlement)
+        const reference = typeof settlement.reference === "string" ? settlement.reference.trim() : ""
+        if (
+            settlement.confirmed !== true || settlement.operation !== frequencyChange.operation ||
+            settlement.amountCents !== frequencyChange.amountCents || !reference || reference.length > 120
+        ) {
+            const operation = frequencyChange.operation === "PAYMENT" ? "pago" : "reembolso"
+            blockers.push({
+                code: "SETTLEMENT_REQUIRED",
+                message: `Confirma el ${operation} de S/ ${(frequencyChange.amountCents / 100).toFixed(2)} y registra la referencia de la operación.`,
+            })
+        } else {
+            frequencyChange.reference = reference
+        }
+    }
 
     // Ningun cambio emite boleta. La sincronizacion de comprobantes
     // (syncServilexInvoices) vuelve a correr si una orden ya pagada se
@@ -1043,11 +1117,15 @@ function planTransfer(
     // crea uno propio. Nunca quedan dos items del mismo tipo en la orden.
     const isFamilyItem = snapshot.orderItem.quantity > 1
     const unitPrice = snapshot.orderItem.unitPrice ?? null
-    const mergeItem = isFamilyItem
-        ? (snapshot.order.items ?? []).find(
-              (item) => item.id !== snapshot.orderItem.id && item.ticketTypeId === targetType.id
-          ) ?? null
-        : null
+    const mergeItem = (snapshot.order.items ?? []).find(
+        (item) => item.id !== snapshot.orderItem.id && item.ticketTypeId === targetType.id
+    )
+    if (frequencyChange && !isFamilyItem && mergeItem) {
+        blockers.push({
+            code: "ORDER_ITEM_NOT_INDIVIDUAL",
+            message: "Esta compra ya incluye otro alumno en el plan destino. No se puede duplicar el grupo en la misma orden.",
+        })
+    }
     if (isFamilyItem && unitPrice === null) {
         blockers.push({
             code: "ORDER_ITEM_NOT_INDIVIDUAL",
@@ -1055,7 +1133,7 @@ function planTransfer(
                 "Esta compra incluye a varios alumnos y no se pudo leer el precio pagado para separarlos. Recarga la página; si sigue igual, escribe a soporte técnico.",
         })
     }
-    if (mergeItem && unitPrice !== null && mergeItem.unitPrice !== unitPrice) {
+    if (isFamilyItem && mergeItem && unitPrice !== null && mergeItem.unitPrice !== unitPrice) {
         blockers.push({
             code: "TARGET_NOT_EQUIVALENT",
             message: `En esta misma compra ya hay otro alumno en \"${targetType.name}\", pero pagado a otro precio (S/ ${mergeItem.unitPrice} vs S/ ${unitPrice}). No se pueden juntar en el mismo grupo; escribe a soporte técnico.`,
@@ -1141,7 +1219,7 @@ function planTransfer(
     return {
         ok: true,
         kind: "TRANSFER",
-        label: sameEvent
+        label: frequencyChange ? "Cambio de frecuencia y horario" : sameEvent
             ? genericSameEvent
                 ? "Cambio de tipo, horario o turno"
                 : "Cambio de horario (la franja es el tipo de entrada)"
@@ -1162,6 +1240,7 @@ function planTransfer(
                 targetType.sold + 1
             ),
             capacityOverride: overCapacityOverride,
+            ...(frequencyChange ? { frequencyChange } : {}),
             ...(familyNote ? { familyNote } : {}),
             ...(monthlyIndexes.length > 0
                 ? {

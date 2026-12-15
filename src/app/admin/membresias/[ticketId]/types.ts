@@ -1,4 +1,5 @@
 import type { MembershipScheduleSelection } from "@/lib/membership-schedule"
+import type { FrequencyChange } from "@/lib/membership-transfer"
 
 export interface DetailTicketType {
     id: string
@@ -49,7 +50,7 @@ export interface DetailHistoryRow {
     reason: string
     /** field = "ATTENDEE_NAME" en los cambios de nombre (scheduleSummary trae el nombre). */
     before: { scheduleSummary: string; ticketTypeName: string; sucursalCode: string | null; field?: string }
-    after: { scheduleSummary: string; ticketTypeName: string; sucursalCode: string | null; field?: string }
+    after: { scheduleSummary: string; ticketTypeName: string; sucursalCode: string | null; field?: string; frequencyChange?: FrequencyChange }
     createdAt: string
     actor: { name: string | null; email: string }
 }

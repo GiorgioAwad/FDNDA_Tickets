@@ -6,7 +6,7 @@ import { AlertCircle, AlertTriangle, CheckCircle2, Clock, Repeat, ShieldAlert } 
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
-import type { MembershipChangeBlocker, MembershipChangePlan } from "@/lib/membership-transfer"
+import type { FrequencyChange, MembershipChangeBlocker, MembershipChangePlan } from "@/lib/membership-transfer"
 import type { DetailCandidateType, MembershipDetail } from "./types"
 
 // El plan exitoso (`ok: true`) de membership-transfer.ts: se reutiliza el tipo
@@ -65,6 +65,10 @@ export function ScheduleActions({
     // proteccion contra doble aplicacion sin una vista previa nueva de por
     // medio -no hace falta un booleano `applied` aparte.
     const [plan, setPlan] = useState<Plan | null>(null)
+    const [reference, setReference] = useState("")
+    const [confirmed, setConfirmed] = useState(false)
+    const adjustment = plan?.after.frequencyChange
+    const needsSettlement = Boolean(adjustment?.amountCents)
     const [blockers, setBlockers] = useState<MembershipChangeBlocker[]>([])
     const [error, setError] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
@@ -96,11 +100,13 @@ export function ScheduleActions({
         setHours(detail.currentScheduleInput.hours)
         setTargetTypeId("")
         setPlan(null)
+        setReference("")
+        setConfirmed(false)
         setBlockers([])
         setError(null)
         setAllowOverCapacity(false)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [detail.ticketType.id])
+    }, [detail.ticket.id, detail.ticketType.id])
 
     const candidateTypes = useMemo(
         () =>
@@ -230,6 +236,8 @@ export function ScheduleActions({
     // mandar. No se reinicia el motivo: no cambia lo que se escribiria.
     const reset = () => {
         setPlan(null)
+        setReference("")
+        setConfirmed(false)
         setBlockers([])
         setError(null)
     }
@@ -256,6 +264,9 @@ export function ScheduleActions({
             selection: category && frequency ? { category, frequency, hours } : undefined,
             allowOverCapacity,
             eventTicketsScope: sameEventOnly,
+            settlement: !preview && needsSettlement && adjustment
+                ? { operation: adjustment.operation, amountCents: adjustment.amountCents, confirmed, reference: reference.trim() }
+                : undefined,
         }
     }
 
@@ -307,6 +318,8 @@ export function ScheduleActions({
                 return
             }
             const resultPlan = (payload.data as { plan: Plan }).plan
+            setReference("")
+            setConfirmed(false)
             if (preview) {
                 setPlan(resultPlan)
             } else {
@@ -332,11 +345,11 @@ export function ScheduleActions({
             <CardHeader>
                 <CardTitle className="flex items-center gap-2">
                     <Repeat className="h-5 w-5" />
-                    {sameEventOnly ? "Cambiar horario, dias o modalidad" : "Corregir horario o sede"}
+                    {sameEventOnly ? "Cambiar horario, días o frecuencia" : "Cambiar horario, frecuencia o sede"}
                 </CardTitle>
             </CardHeader>
             <CardContent className="space-y-4 text-sm" aria-busy={busy}>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                     {hasProfile ? (
                         <Button
                             variant={mode === "schedule" ? "default" : "outline"}
@@ -344,29 +357,39 @@ export function ScheduleActions({
                             disabled={busy}
                             onClick={() => {
                                 setMode("schedule")
+                                setCategory(detail.currentScheduleInput.category ?? "")
+                                setFrequency(detail.currentScheduleInput.frequency ?? "")
+                                setHours(detail.currentScheduleInput.hours)
                                 reset()
                             }}
                         >
                             Horario semanal
                         </Button>
                     ) : null}
-                    {!sameEventOnly || !hasProfile ? <Button
+                    {!sameEventOnly || !hasProfile || candidateTypes.length > 0 ? <Button
                         variant={mode === "transfer" ? "default" : "outline"}
                         size="sm"
                         disabled={busy}
                         onClick={() => {
                             setMode("transfer")
+                            setTargetTypeId("")
+                            setCategory("")
+                            setFrequency("")
+                            setHours({})
+                            setAllowOverCapacity(false)
                             reset()
                         }}
                     >
-                        {hasProfile ? "Cambiar de sede" : "Cambiar de horario (tipo de entrada)"}
+                        {hasProfile
+                            ? sameEventOnly ? "Cambiar frecuencia" : "Cambiar frecuencia o sede"
+                            : detail.ticketType.monthlyClassLimit ? "Cambiar horario o frecuencia" : "Cambiar horario o turno"}
                     </Button> : null}
                 </div>
 
                 {mode === "transfer" ? (
                     <label className="block">
                         <span className="text-xs uppercase tracking-wide text-slate-500">
-                            {sameEventOnly ? "Horario o dias destino" : "Tipo de entrada destino"}
+                            {detail.ticketType.monthlyClassLimit ? "Nuevo plan del carnet" : "Horario o días de destino"}
                         </span>
                         <select
                             className="mt-1 w-full rounded-md border border-slate-300 p-2"
@@ -402,7 +425,7 @@ export function ScheduleActions({
                         </select>
                         {candidateTypes.length === 0 ? (
                             <p className="mt-1 text-slate-500">
-                                No hay horarios equivalentes en este evento para la frecuencia comprada.
+                                No hay otros planes u horarios compatibles disponibles.
                             </p>
                         ) : null}
                     </label>
@@ -474,10 +497,13 @@ export function ScheduleActions({
                     <p role="status" className="flex gap-2 rounded-xl bg-amber-50 p-4 text-amber-950 ring-1 ring-amber-200">
                         <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                         <span>
-                            El destino cuesta {formatSoles(selectedTargetType.price)} y el carnet se compro a{" "}
-                            {formatSoles(detail.ticketType.price)} (diferencia{" "}
-                            {formatSoles(selectedTargetType.price - detail.ticketType.price)}). La orden y la boleta
-                            no se modifican: el desbalance se gestiona aparte con el cliente.
+                            Tarifa actual {formatSoles(detail.ticketType.price)} → nueva tarifa {formatSoles(selectedTargetType.price)}.{" "}
+                            {selectedTargetType.price > detail.ticketType.price ? "Pago" : "Reembolso"} de{" "}
+                            {formatSoles(Math.abs(selectedTargetType.price - detail.ticketType.price))}.{" "}
+                            {selectedTargetType.sameEvent
+                                ? "Previsualiza el cambio para verificar el cupo y registrar la operación."
+                                : "Coordina la diferencia con el cliente."}{" "}
+                            La orden y la boleta originales se mantienen.
                         </span>
                     </p>
                 ) : null}
@@ -692,6 +718,41 @@ export function ScheduleActions({
                     </div>
                 ) : null}
 
+                {needsSettlement && adjustment ? (
+                    <fieldset disabled={busy} className="space-y-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-amber-950">
+                        <legend className="px-1 font-semibold">Verificación de la diferencia</legend>
+                        <p>Este panel solo registra operaciones ya realizadas. Verifica el comprobante antes de continuar.</p>
+                        <label className="block">
+                            Referencia de la operación o comprobante
+                            <Input
+                                className="mt-1 bg-white"
+                                value={reference}
+                                required
+                                maxLength={120}
+                                onChange={event => {
+                                    setReference(event.target.value)
+                                    setConfirmed(false)
+                                }}
+                            />
+                        </label>
+                        <label className="flex items-start gap-2 font-medium">
+                            <input
+                                type="checkbox"
+                                className="mt-1"
+                                disabled={!reference.trim()}
+                                checked={confirmed}
+                                onChange={event => setConfirmed(event.target.checked)}
+                            />
+                            <span>
+                                {adjustment.operation === "PAYMENT"
+                                    ? "Confirmo que el alumno pagó"
+                                    : "Confirmo que el alumno recibió el reembolso de"}{" "}
+                                {formatSoles(adjustment.amountCents / 100)}.
+                            </span>
+                        </label>
+                    </fieldset>
+                ) : null}
+
                 <div className="flex gap-2">
                     <Button
                         variant="outline"
@@ -708,6 +769,7 @@ export function ScheduleActions({
                         disabled={
                             busy ||
                             plan === null ||
+                            (needsSettlement && (!confirmed || !reference.trim())) ||
                             (activeProfile !== null && occupancyStatus !== "ready") ||
                             reason.trim().length < (plan?.overCapacityOverride ? 10 : 5)
                         }
@@ -743,6 +805,7 @@ function PlanColumn({
             <p className="text-slate-900">{state.ticketTypeName}</p>
             <p className="text-slate-600">Sede {state.sucursalCode ?? "—"}</p>
             <p className="text-slate-600">{state.scheduleSummary}</p>
+            {state.frequencyChange ? <FrequencyChangeSummary change={state.frequencyChange} /> : null}
             {state.monthlyNote ? <p className="text-amber-800">{state.monthlyNote}</p> : null}
             {state.familyNote ? <p className="text-sky-800">{state.familyNote}</p> : null}
             <p className="text-slate-500">
@@ -750,5 +813,19 @@ function PlanColumn({
                 {state.targetSold !== null ? ` · destino ${state.targetSold}` : ""}
             </p>
         </div>
+    )
+}
+
+export function FrequencyChangeSummary({ change }: { change: FrequencyChange }) {
+    return (
+        <p className="mt-1 break-words font-medium text-slate-800">
+            {change.fromWeekly && change.toWeekly
+                ? `${change.fromWeekly} → ${change.toWeekly} clases por semana`
+                : `${change.fromClasses} → ${change.toClasses} clases al mes`} ·{" "}
+            {change.operation === "NONE"
+                ? "Sin diferencia de precio"
+                : `${change.operation === "PAYMENT" ? "Pago" : "Reembolso"} de ${formatSoles(change.amountCents / 100)}`}
+            {change.reference ? ` · Referencia ${change.reference}` : ""}
+        </p>
     )
 }

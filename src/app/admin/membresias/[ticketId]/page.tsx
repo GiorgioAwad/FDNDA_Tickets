@@ -11,7 +11,7 @@ import { AttendeeActions } from "./AttendeeActions"
 import { DocumentActions } from "./DocumentActions"
 import { ExceptionalScheduleActions } from "./ExceptionalScheduleActions"
 import { FreezeActions } from "./FreezeActions"
-import { ScheduleActions, type Plan } from "./ScheduleActions"
+import { FrequencyChangeSummary, ScheduleActions, type Plan } from "./ScheduleActions"
 import type { MembershipDetail } from "./types"
 
 const ACCESS_LABEL: Record<MembershipDetail["diagnosis"]["accessStatus"], string> = {
@@ -311,7 +311,9 @@ export default function MembershipDetailPage({
                                 <li key={row.id} className="rounded-lg border border-slate-200 p-3">
                                     <div className="flex flex-wrap items-center gap-2">
                                         <Badge variant="outline">
-                                            {row.before.field === "ATTENDEE_NAME"
+                                            {row.after.frequencyChange
+                                                ? "Frecuencia"
+                                                : row.before.field === "ATTENDEE_NAME"
                                                 ? "Nombre"
                                                 : row.before.field === "ATTENDEE_DNI"
                                                   ? "Documento"
@@ -341,6 +343,7 @@ export default function MembershipDetailPage({
                                             </>
                                         )}
                                     </p>
+                                    {row.after.frequencyChange ? <FrequencyChangeSummary change={row.after.frequencyChange} /> : null}
                                     <p className="mt-1 text-slate-500">Motivo: {row.reason}</p>
                                 </li>
                             ))}
