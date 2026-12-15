@@ -5,7 +5,7 @@ import { getEventActiveThreshold } from "@/lib/utils"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { KpiCard } from "@/components/ui/kpi-card"
-import { User, Mail, Ticket, ShoppingBag, Calendar, ArrowRight, BadgeCheck, AlertCircle, Sparkles } from "lucide-react"
+import { Mail, Ticket, ShoppingBag, Calendar, ArrowRight, BadgeCheck, AlertCircle, Sparkles } from "lucide-react"
 import Link from "next/link"
 import ProfileClient from "./ProfileClient"
 
@@ -18,7 +18,7 @@ export default async function MyAccountPage() {
         redirect("/login")
     }
 
-    const [ticketCount, orderCount, attendedEvents, totalSpent, nextEvent] = await Promise.all([
+    const [ticketCount, orderCount, attendedEvents, totalSpent, nextEvent, profile] = await Promise.all([
         prisma.ticket.count({
             where: { userId: user.id, status: "ACTIVE" },
         }),
@@ -45,9 +45,15 @@ export default async function MyAccountPage() {
                 include: { event: true },
             })
             .catch(() => null),
+        prisma.user.findUnique({
+            where: { id: user.id },
+            select: { name: true, email: true, phone: true, emailVerifiedAt: true },
+        }),
     ])
 
-    const initials = (user.name ?? user.email ?? "U")
+    if (!profile) redirect("/login")
+
+    const initials = (profile.name || profile.email || "U")
         .split(/\s+/)
         .map((part: string) => part.charAt(0).toUpperCase())
         .slice(0, 2)
@@ -70,14 +76,14 @@ export default async function MyAccountPage() {
                         <div className="flex-1 min-w-0">
                             <p className="text-xs font-bold uppercase tracking-widest text-fdnda-accent mb-1">Mi cuenta</p>
                             <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight truncate">
-                                ¡Hola, {user.name?.split(" ")[0] ?? "atleta"}!
+                                ¡Hola, {profile.name.split(" ")[0] || "atleta"}!
                             </h1>
                             <div className="flex flex-wrap items-center gap-3 mt-2 text-sm text-white/80">
                                 <span className="inline-flex items-center gap-1.5">
                                     <Mail className="h-3.5 w-3.5" />
-                                    {user.email}
+                                    {profile.email}
                                 </span>
-                                {user.emailVerified ? (
+                                {profile.emailVerifiedAt ? (
                                     <span className="inline-flex items-center gap-1 rounded-full bg-success/20 ring-1 ring-success/40 px-2 py-0.5 text-xs font-semibold text-white">
                                         <BadgeCheck className="h-3 w-3" />
                                         Verificado
@@ -143,13 +149,7 @@ export default async function MyAccountPage() {
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 lg:gap-8">
                     {/* Profile (main) */}
                     <div className="lg:col-span-2">
-                        <ProfileClient
-                            user={{
-                                name: user.name ?? "",
-                                email: user.email ?? "",
-                                emailVerified: user.emailVerified ?? null,
-                            }}
-                        />
+                        <ProfileClient user={{ name: profile.name, email: profile.email, phone: profile.phone }} />
                     </div>
 
                     {/* Side: next event + quick actions */}
