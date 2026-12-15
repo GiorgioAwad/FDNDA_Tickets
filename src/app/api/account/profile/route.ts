@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
+import { normalizeAccountPhone, ACCOUNT_PHONE_ERROR } from "@/lib/account-phone"
 import { sendVerificationEmail } from "@/lib/email"
 import { randomBytes } from "crypto"
 export const runtime = "nodejs"
@@ -20,12 +21,18 @@ export async function PUT(request: NextRequest) {
             return NextResponse.json({ success: false, error: "Nombre y email son requeridos" }, { status: 400 })
         }
 
-        const existing = await prisma.user.findUnique({ where: { email } })
+        const phone = body.phone === undefined ? undefined : normalizeAccountPhone(body.phone)
+        if (phone === null) {
+            return NextResponse.json({ success: false, error: ACCOUNT_PHONE_ERROR }, { status: 400 })
+        }
+
+        const existing = await prisma.user.findUnique({ where: { email }, select: { id: true } })
         if (existing && existing.id !== user.id) {
             return NextResponse.json({ success: false, error: "El email ya está registrado" }, { status: 400 })
         }
 
-        const emailChanged = email !== user.email.toLowerCase()
+        // El correo de la sesión puede seguir siendo el anterior tras editar el perfil.
+        const emailChanged = !existing
         const verifyToken = emailChanged ? randomBytes(32).toString("hex") : null
 
         const updated = await prisma.user.update({
@@ -33,6 +40,7 @@ export async function PUT(request: NextRequest) {
             data: {
                 name,
                 email,
+                phone,
                 emailVerifiedAt: emailChanged ? null : undefined,
                 verifyToken: emailChanged ? verifyToken : undefined,
             },
@@ -54,6 +62,7 @@ export async function PUT(request: NextRequest) {
                 id: updated.id,
                 name: updated.name,
                 email: updated.email,
+                phone: updated.phone,
                 emailVerifiedAt: updated.emailVerifiedAt,
             },
             verificationSent,

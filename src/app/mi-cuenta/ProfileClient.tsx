@@ -1,6 +1,8 @@
 ﻿"use client"
 
 import { useState } from "react"
+import { useRouter } from "next/navigation"
+import { normalizeAccountPhone, ACCOUNT_PHONE_ERROR } from "@/lib/account-phone"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -10,13 +12,17 @@ interface ProfileClientProps {
     user: {
         name: string
         email: string
-        emailVerified: Date | null
+        phone: string | null
     }
 }
 
 export default function ProfileClient({ user }: ProfileClientProps) {
+    const router = useRouter()
     const [name, setName] = useState(user.name)
     const [email, setEmail] = useState(user.email)
+    const [phone, setPhone] = useState(user.phone ?? "")
+    const [savedPhone, setSavedPhone] = useState(user.phone ?? "")
+    const [phoneError, setPhoneError] = useState("")
     const [profileLoading, setProfileLoading] = useState(false)
     const [profileError, setProfileError] = useState("")
     const [profileSuccess, setProfileSuccess] = useState("")
@@ -29,19 +35,28 @@ export default function ProfileClient({ user }: ProfileClientProps) {
     const [passwordSuccess, setPasswordSuccess] = useState("")
 
     const handleProfileSave = async () => {
-        setProfileLoading(true)
         setProfileError("")
         setProfileSuccess("")
+        // Las cuentas antiguas pueden no tener celular o usar otro formato.
+        const nextPhone = phone === savedPhone ? undefined : normalizeAccountPhone(phone)
+        if (nextPhone === null) {
+            setPhoneError(ACCOUNT_PHONE_ERROR)
+            return
+        }
+        setProfileLoading(true)
         try {
             const response = await fetch("/api/account/profile", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name, email }),
+                body: JSON.stringify({ name, email, phone: nextPhone }),
             })
             const data = await response.json()
             if (!response.ok) {
                 throw new Error(data.error || "Error al actualizar perfil")
             }
+            setPhone(data.data.phone ?? "")
+            setSavedPhone(data.data.phone ?? "")
+            router.refresh()
             if (data.warning) {
                 setProfileSuccess(`Perfil actualizado. ${data.warning}`)
             } else if (data.verificationSent) {
@@ -106,12 +121,36 @@ export default function ProfileClient({ user }: ProfileClientProps) {
                     )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div className="space-y-2">
-                            <label className="text-sm font-medium">Nombre</label>
-                            <Input value={name} onChange={(e) => setName(e.target.value)} />
+                            <label htmlFor="profile-name" className="text-sm font-medium">Nombre</label>
+                            <Input id="profile-name" autoComplete="name" value={name} disabled={profileLoading} onChange={(e) => setName(e.target.value)} />
                         </div>
                         <div className="space-y-2">
-                            <label className="text-sm font-medium">Email</label>
-                            <Input value={email} onChange={(e) => setEmail(e.target.value)} />
+                            <label htmlFor="profile-email" className="text-sm font-medium">Email</label>
+                            <Input id="profile-email" type="email" autoComplete="email" value={email} disabled={profileLoading} onChange={(e) => setEmail(e.target.value)} />
+                        </div>
+                        <div className="space-y-2">
+                            <label htmlFor="profile-phone" className="text-sm font-medium">Número de celular</label>
+                            <Input
+                                id="profile-phone"
+                                name="phone"
+                                type="tel"
+                                inputMode="numeric"
+                                autoComplete="tel-national"
+                                placeholder="987654321"
+                                value={phone}
+                                disabled={profileLoading}
+                                aria-invalid={Boolean(phoneError)}
+                                aria-describedby="profile-phone-help"
+                                onChange={(event) => {
+                                    setPhone(event.target.value)
+                                    setPhoneError("")
+                                    setProfileSuccess("")
+                                    setProfileError("")
+                                }}
+                            />
+                            <p id="profile-phone-help" aria-live="polite" className={phoneError ? "text-sm text-red-600" : "text-xs text-gray-500"}>
+                                {phoneError || "Usaremos este número de 9 dígitos en tus próximas compras."}
+                            </p>
                         </div>
                     </div>
                     <div>
