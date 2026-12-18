@@ -2,6 +2,7 @@ import Link from "next/link"
 import { prisma } from "@/lib/prisma"
 import { formatDateTimeForExport, formatPrice, getEventActiveThreshold } from "@/lib/utils"
 import { extractOrderPaymentDetails } from "@/lib/payment-details"
+import { formatOrderEventTitles } from "@/lib/order-events"
 import { TOTAL_COMMISSION_RATE, getTreasuryEventSummaries } from "@/lib/treasury"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
@@ -88,7 +89,6 @@ export default async function TreasuryDashboardPage() {
                     },
                 },
                 orderItems: {
-                    take: 1,
                     select: {
                         ticketType: {
                             select: {
@@ -385,7 +385,7 @@ export default async function TreasuryDashboardPage() {
                                                     </div>
                                                 </td>
                                                 <td className="py-3 pr-4 text-gray-700">
-                                                    {order.orderItems[0]?.ticketType?.event.title || "-"}
+                                                    {formatOrderEventTitles(order.orderItems.map((item) => item.ticketType?.event.title)) || "-"}
                                                 </td>
                                                 <td className="py-3 pr-4 text-gray-700">
                                                     {payment.methodLabel || order.provider || "-"}

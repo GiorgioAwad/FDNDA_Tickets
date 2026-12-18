@@ -129,3 +129,26 @@ test("valida los horarios recibidos y elimina selecciones repetidas", () => {
         assert.equal(discountTicketTypeIdsSchema.safeParse(invalid).success, false)
     }
 })
+
+test("código de un evento solo cuenta los ítems de ese evento en un carrito mixto", () => {
+    const items = [
+        { ticketTypeId: "cdm-3x", eventId: "cdm", quantity: 1, unitPrice: 380 },
+        { ticketTypeId: "videna-3x", eventId: "videna", quantity: 1, unitPrice: 380 },
+    ]
+
+    assert.equal(getDiscountEligibleSubtotal({ items, eventId: "cdm" }), 380)
+    assert.equal(getDiscountEligibleSubtotal({ items, eventId: "videna" }), 380)
+    assert.equal(getDiscountEligibleSubtotal({ items, eventId: "otro" }), 0)
+    // Sin evento en el código: aplica a todo el carrito, como antes.
+    assert.equal(getDiscountEligibleSubtotal({ items }), 760)
+})
+
+test("con un solo evento el filtro por evento no cambia el subtotal", () => {
+    const items = [
+        { ticketTypeId: "a", eventId: "cdm", quantity: 2, unitPrice: 100 },
+        { ticketTypeId: "b", eventId: "cdm", quantity: 1, unitPrice: 50 },
+    ]
+
+    assert.equal(getDiscountEligibleSubtotal({ items, eventId: "cdm" }), getDiscountEligibleSubtotal({ items }))
+    assert.equal(getDiscountEligibleSubtotal({ items, eventId: "cdm", ticketTypeIds: ["b"] }), 50)
+})

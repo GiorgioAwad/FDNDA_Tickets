@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { auth } from "@/lib/auth"
 import { rateLimit, getClientIP } from "@/lib/rate-limit"
-import { calculateDiscountAmount, getDiscountEligibleSubtotal, getDiscountTicketTypeIds } from "@/lib/discounts"
+import { calculateDiscountAmount, getDiscountEligibleSubtotal, getDiscountTicketTypeIds, type DiscountCartItem } from "@/lib/discounts"
 import { formatDateUTC } from "@/lib/qr"
 
 export const runtime = "nodejs"
@@ -25,7 +25,19 @@ export async function POST(request: NextRequest) {
 
         const body = await request.json()
         const { code, eventId, subtotal } = body
-        const cartItems = Array.isArray(body.items) ? body.items : []
+        // El carrito puede mezclar eventos: cada ítem trae su eventId. Checkouts
+        // viejos en caché no lo mandan: sus ítems se asumen del eventId general.
+        const fallbackEventId = typeof eventId === "string" ? eventId : null
+        const cartItems: DiscountCartItem[] = (Array.isArray(body.items) ? body.items : []).map(
+            (item: DiscountCartItem) => ({
+                ...item,
+                eventId: typeof item?.eventId === "string" && item.eventId ? item.eventId : fallbackEventId,
+            })
+        )
+        const cartEventIds = new Set(
+            cartItems.map((item) => item.eventId).filter((id): id is string => Boolean(id))
+        )
+        if (fallbackEventId) cartEventIds.add(fallbackEventId)
 
         if (!code) {
             return NextResponse.json(
@@ -67,7 +79,7 @@ export async function POST(request: NextRequest) {
         }
 
         // Verificar si es específico para un evento
-        if (discountCode.eventId && discountCode.eventId !== eventId) {
+        if (discountCode.eventId && !cartEventIds.has(discountCode.eventId)) {
             return NextResponse.json({ 
                 valid: false, 
                 error: `Este código solo es válido para: ${discountCode.event?.title}` 
@@ -78,12 +90,19 @@ export async function POST(request: NextRequest) {
             ? formatDateUTC(discountCode.validDate)
             : null
         const ticketTypeIds = getDiscountTicketTypeIds(discountCode)
-        const eligibleSubtotal = ticketTypeIds.length > 0 || validDateKey
+        // Código de un evento en un carrito con varios eventos: solo cuenta lo de
+        // ese evento. Con un solo evento (o código sin evento) es como antes.
+        const scopeToCodeEvent = Boolean(discountCode.eventId) && cartEventIds.size > 1
+        const eligibleSubtotal = ticketTypeIds.length > 0 || validDateKey || scopeToCodeEvent
             ? getDiscountEligibleSubtotal({
                 items: cartItems,
                 ticketTypeIds,
                 validDate: validDateKey,
+                eventId: scopeToCodeEvent ? discountCode.eventId : null,
             })
+            : Number(subtotal || 0)
+        const minPurchaseBase = scopeToCodeEvent
+            ? getDiscountEligibleSubtotal({ items: cartItems, eventId: discountCode.eventId })
             : Number(subtotal || 0)
 
         if (eligibleSubtotal <= 0) {
@@ -105,7 +124,7 @@ export async function POST(request: NextRequest) {
         }
 
         // Verificar compra mínima
-        if (discountCode.minPurchase && Number(subtotal || 0) < Number(discountCode.minPurchase)) {
+        if (discountCode.minPurchase && minPurchaseBase < Number(discountCode.minPurchase)) {
             return NextResponse.json({ 
                 valid: false, 
                 error: `Compra mínima: S/ ${discountCode.minPurchase.toFixed(2)}` 

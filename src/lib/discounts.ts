@@ -18,6 +18,8 @@ const LIMA_DATE_TIME_PATTERN = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/
 
 export type DiscountCartItem = {
     ticketTypeId: string
+    /** Evento del ítem. Una orden puede llevar entradas de varios eventos. */
+    eventId?: string | null
     quantity: number
     unitPrice: number
     attendees?: Array<{ scheduleSelections?: unknown }>
@@ -59,16 +61,24 @@ export function formatLimaDateTimeInput(value: Date | string): string {
     return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}`
 }
 
+/**
+ * Subtotal al que aplica un código de descuento.
+ * `eventId` (opcional): si el código es de un evento, solo cuentan los ítems de
+ * ese evento. Un carrito puede mezclar eventos, así que un código de la
+ * academia CDM no debe descontar, por ejemplo, una entrada de VIDENA.
+ */
 export function getDiscountEligibleSubtotal(input: {
     items: DiscountCartItem[]
     ticketTypeId?: string | null
     ticketTypeIds?: string[]
     validDate?: string | null
+    eventId?: string | null
 }): number {
-    const { items, ticketTypeId, ticketTypeIds, validDate } = input
+    const { items, ticketTypeId, ticketTypeIds, validDate, eventId } = input
     const allowedIds = new Set(ticketTypeIds ?? (ticketTypeId ? [ticketTypeId] : []))
 
     return items.reduce((total, item) => {
+        if (eventId && item.eventId !== eventId) return total
         if (allowedIds.size > 0 && !allowedIds.has(item.ticketTypeId)) return total
         if (!Number.isInteger(item.quantity) || item.quantity <= 0) return total
         if (!Number.isFinite(item.unitPrice) || item.unitPrice < 0) return total
