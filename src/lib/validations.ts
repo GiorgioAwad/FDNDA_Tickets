@@ -184,7 +184,9 @@ export const orderItemSchema = z.object({
 })
 
 export const createOrderSchema = z.object({
-    eventId: z.string(),
+    // Obsoleto: el servidor toma el evento de cada ítem de su TicketType (el
+    // carrito puede mezclar eventos). Se acepta por checkouts viejos en caché.
+    eventId: z.string().optional(),
     items: z.array(orderItemSchema).min(1, "Agrega al menos una entrada"),
     billing: billingDataSchema,
 })

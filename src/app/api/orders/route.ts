@@ -34,6 +34,7 @@ import { enforceMembershipSlotInventory } from "@/lib/membership-slot-inventory"
 import { isSummerMembership } from "@/lib/membership-config"
 import { resolveAcademiaAbioSchedule } from "@/lib/abio-membership-schedule"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
+import { getUniqueSortedEventIds } from "@/lib/order-events"
 
 export const runtime = "nodejs"
 
@@ -112,20 +113,40 @@ export async function POST(request: NextRequest) {
             )
         }
 
-        const { eventId, items, billing, discountCodeId, rememberBilling } = parsedBody.data
+        // El `eventId` del cuerpo ya no se usa: el carrito puede mezclar eventos
+        // (p. ej. planes de dos sedes) y el evento de cada ítem es el de su
+        // TicketType en la BD. Se sigue aceptando por compatibilidad con
+        // navegadores que tengan el checkout anterior en caché.
+        const { items, billing, discountCodeId, rememberBilling } = parsedBody.data
         const billingSnapshot = buildBillingSnapshot(billing, user.email)
         const cacheInvalidations = new Set<string>()
         const orderSeedTimestamp = Date.now()
 
         // Transaccion con reserva atomica de stock para evitar sobreventa.
         const order = await prisma.$transaction(async (tx) => {
+            const itemTicketTypes = await tx.ticketType.findMany({
+                where: { id: { in: Array.from(new Set(items.map((item) => item.ticketTypeId))) } },
+                select: { id: true, eventId: true },
+            })
+            const eventIdByTicketType = new Map(itemTicketTypes.map((ticketType) => [ticketType.id, ticketType.eventId]))
+            for (const item of items) {
+                if (!eventIdByTicketType.has(item.ticketTypeId)) {
+                    throw new Error(`Tipo de entrada no encontrado: ${item.ticketTypeId}`)
+                }
+            }
+            const orderEventIds = getUniqueSortedEventIds(itemTicketTypes.map((ticketType) => ticketType.eventId))
+
             // Las compras concurrentes comparten el lock. Una edición de sede
-            // espera hasta que la orden y su reserva queden confirmadas.
-            await tx.$queryRaw`SELECT "id" FROM "events" WHERE "id" = ${eventId} FOR SHARE`
-            const eventConfig = await tx.event.findUnique({
-                where: { id: eventId },
+            // espera hasta que la orden y su reserva queden confirmadas. Con varios
+            // eventos se bloquean en orden fijo (ids ordenados) para evitar deadlocks.
+            for (const lockEventId of orderEventIds) {
+                await tx.$queryRaw`SELECT "id" FROM "events" WHERE "id" = ${lockEventId} FOR SHARE`
+            }
+            const eventRows = await tx.event.findMany({
+                where: { id: { in: orderEventIds } },
                 select: {
                     id: true,
+                    title: true,
                     category: true,
                     startDate: true,
                     endDate: true,
@@ -137,39 +158,67 @@ export async function POST(request: NextRequest) {
                     membershipStartMax: true,
                 },
             })
-
-            if (!eventConfig) {
-                throw new Error("Evento no encontrado")
-            }
-            if (eventSiteNeedsReview(eventConfig)) {
-                throw new Error("La sede del evento requiere revisión. Comunícate con soporte antes de comprar.")
-            }
-            if (items.some(({ eventSucursalCode }) => eventSucursalCode && eventSucursalCode !== eventConfig.servilexSucursalCode)) {
-                throw new Error("La sede del evento cambió. Vuelve a elegir tus entradas desde la página del evento.")
+            const eventConfigById = new Map(eventRows.map((eventRow) => [eventRow.id, eventRow]))
+            const getItemEventConfig = (ticketTypeId: string) => {
+                const itemEventConfig = eventConfigById.get(eventIdByTicketType.get(ticketTypeId) ?? "")
+                if (!itemEventConfig) {
+                    throw new Error("Evento no encontrado")
+                }
+                return itemEventConfig
             }
 
-            // Modo de inicio de membresía del evento (fija / rango / libre), para
-            // validar la fecha que envía el comprador (o ignorarla si es fija).
+            // Una etiqueta por evento solo cuando la orden mezcla eventos, para que
+            // el mensaje diga cuál falla; con un evento los mensajes no cambian.
+            const eventLabel = (eventRow: { title: string }) =>
+                orderEventIds.length > 1 ? ` "${eventRow.title}"` : ""
+
+            for (const item of items) {
+                const itemEventConfig = getItemEventConfig(item.ticketTypeId)
+                if (eventSiteNeedsReview(itemEventConfig)) {
+                    throw new Error(`La sede del evento${eventLabel(itemEventConfig)} requiere revisión. Comunícate con soporte antes de comprar.`)
+                }
+            }
+            for (const item of items) {
+                const itemEventConfig = getItemEventConfig(item.ticketTypeId)
+                if (item.eventSucursalCode && item.eventSucursalCode !== itemEventConfig.servilexSucursalCode) {
+                    throw new Error(`La sede del evento${eventLabel(itemEventConfig)} cambió. Vuelve a elegir tus entradas desde la página del evento.`)
+                }
+            }
+
+            // Modo de inicio de membresía de cada evento (fija / rango / libre),
+            // para validar la fecha que envía el comprador (o ignorarla si es fija).
             const todayLima = getTodayDateString()
-            const membershipStartSetup = resolveMembershipStartSetup(
-                {
-                    fixed: eventConfig.membershipStartFixed ? formatDateUTC(eventConfig.membershipStartFixed) : null,
-                    min: eventConfig.membershipStartMin ? formatDateUTC(eventConfig.membershipStartMin) : null,
-                    max: eventConfig.membershipStartMax ? formatDateUTC(eventConfig.membershipStartMax) : null,
-                },
-                todayLima
-            )
+            const membershipStartSetupByEventId = new Map<string, ReturnType<typeof resolveMembershipStartSetup>>()
+            for (const eventRow of eventRows) {
+                membershipStartSetupByEventId.set(
+                    eventRow.id,
+                    resolveMembershipStartSetup(
+                        {
+                            fixed: eventRow.membershipStartFixed ? formatDateUTC(eventRow.membershipStartFixed) : null,
+                            min: eventRow.membershipStartMin ? formatDateUTC(eventRow.membershipStartMin) : null,
+                            max: eventRow.membershipStartMax ? formatDateUTC(eventRow.membershipStartMax) : null,
+                        },
+                        todayLima
+                    )
+                )
+            }
 
             // Ventana de venta = rango del evento, SOLO para ACADEMIA (membresías):
             // el rango define cuándo se puede comprar, no la duración. Para EVENTO y
             // PISCINA_LIBRE la venta anticipada sigue siendo válida (se controla por
             // isActive/stock). El día se compara en hora Lima (no UTC del contenedor).
-            if (eventConfig.category === "ACADEMIA" && eventConfig.startDate && eventConfig.endDate) {
-                const todayStr = getTodayDateString()
-                const saleStart = formatDateUTC(eventConfig.startDate)
-                const saleEnd = formatDateUTC(eventConfig.endDate)
-                if (todayStr < saleStart || todayStr > saleEnd) {
-                    throw new Error("La venta de este plan no está disponible en esta fecha")
+            for (const eventRow of eventRows) {
+                if (eventRow.category === "ACADEMIA" && eventRow.startDate && eventRow.endDate) {
+                    const todayStr = getTodayDateString()
+                    const saleStart = formatDateUTC(eventRow.startDate)
+                    const saleEnd = formatDateUTC(eventRow.endDate)
+                    if (todayStr < saleStart || todayStr > saleEnd) {
+                        throw new Error(
+                            orderEventIds.length > 1
+                                ? `La venta de "${eventRow.title}" no está disponible en esta fecha`
+                                : "La venta de este plan no está disponible en esta fecha"
+                        )
+                    }
                 }
             }
 
@@ -184,6 +233,7 @@ export async function POST(request: NextRequest) {
                 type: "PERCENTAGE" | "FIXED"
                 ticketTypeIds: string[]
                 validDate: string | null
+                eventId: string | null
             } | null = null
             const orderItemsData: Prisma.OrderItemUncheckedCreateWithoutOrderInput[] = []
             const discountCartItems: DiscountCartItem[] = []
@@ -192,7 +242,7 @@ export async function POST(request: NextRequest) {
             // lock de la fila del ticket type (sube el throughput de compras
             // concurrentes ~2-2.5x). La atomicidad se mantiene: todo va en la misma
             // transaccion, asi que si una reserva falla, la orden hace rollback.
-            const simpleReserves: Array<{ ticketTypeId: string; quantity: number; name: string }> = []
+            const simpleReserves: Array<{ ticketTypeId: string; eventId: string; quantity: number; name: string }> = []
             const limitedMembershipTypeIds = new Set<string>()
             const dateReserves: Array<{
                 ticketTypeId: string
@@ -223,7 +273,9 @@ export async function POST(request: NextRequest) {
                 if (discountCode.maxUses && discountCode._count.usages >= discountCode.maxUses) {
                     throw new Error("Codigo de descuento agotado")
                 }
-                if (discountCode.eventId && discountCode.eventId !== eventId) {
+                // Código de un evento: válido si ese evento está en la orden. En una
+                // orden con varios eventos solo descuenta los ítems de ese evento.
+                if (discountCode.eventId && !eventConfigById.has(discountCode.eventId)) {
                     throw new Error("Codigo de descuento no valido para este evento")
                 }
 
@@ -243,12 +295,21 @@ export async function POST(request: NextRequest) {
                     type: discountCode.type,
                     ticketTypeIds: getDiscountTicketTypeIds(discountCode),
                     validDate: discountCode.validDate ? formatDateUTC(discountCode.validDate) : null,
+                    eventId: discountCode.eventId,
                 }
             }
 
             for (const item of items) {
                 if (!Number.isInteger(item.quantity) || item.quantity <= 0) {
                     throw new Error("La cantidad debe ser un entero mayor que cero")
+                }
+
+                // Evento de ESTE ítem (la orden puede mezclar eventos).
+                const eventConfig = getItemEventConfig(item.ticketTypeId)
+                const eventId = eventConfig.id
+                const membershipStartSetup = membershipStartSetupByEventId.get(eventId)
+                if (!membershipStartSetup) {
+                    throw new Error("Evento no encontrado")
                 }
 
                 let attendeeData = Array.isArray(item.attendees)
@@ -349,6 +410,7 @@ export async function POST(request: NextRequest) {
                         // Reserva diferida del sold de la bolsa (ver simpleReserves).
                         simpleReserves.push({
                             ticketTypeId: ticketType.id,
+                            eventId,
                             quantity: item.quantity,
                             name: ticketType.name,
                         })
@@ -424,6 +486,7 @@ export async function POST(request: NextRequest) {
 
                         simpleReserves.push({
                             ticketTypeId: item.ticketTypeId,
+                            eventId,
                             quantity: item.quantity,
                             name: row.name,
                         })
@@ -701,7 +764,13 @@ export async function POST(request: NextRequest) {
                 }
 
                 if (hasServilexItems && hasNonServilexItems) {
-                    throw new Error("No se pueden mezclar items Servilex y no Servilex en la misma compra")
+                    // Con varios eventos el carrito pudo juntar entradas que emiten
+                    // comprobante por canales distintos: decir cuál y qué hacer.
+                    throw new Error(
+                        orderEventIds.length > 1
+                            ? `"${reservedTicketType.name}" no puede pagarse junto con las demás entradas del carrito. No se cobró nada: quítala del carrito, paga el resto y cómprala por separado.`
+                            : "No se pueden mezclar items Servilex y no Servilex en la misma compra"
+                    )
                 }
 
                 orderItemsData.push({
@@ -713,6 +782,7 @@ export async function POST(request: NextRequest) {
                 })
                 discountCartItems.push({
                     ticketTypeId: item.ticketTypeId,
+                    eventId,
                     quantity: item.quantity,
                     unitPrice: Number(reservedTicketType.price),
                     attendees: attendeeData,
@@ -730,9 +800,18 @@ export async function POST(request: NextRequest) {
                     items: discountCartItems,
                     ticketTypeIds: validatedDiscountCode.ticketTypeIds,
                     validDate: validatedDiscountCode.validDate,
+                    eventId: validatedDiscountCode.eventId,
                 })
+                // Compra mínima: con código de evento se mide sobre lo comprado de ese
+                // evento (con un solo evento es igual al total, como antes).
+                const minPurchaseBase = validatedDiscountCode.eventId
+                    ? getDiscountEligibleSubtotal({
+                        items: discountCartItems,
+                        eventId: validatedDiscountCode.eventId,
+                    })
+                    : totalAmount
 
-                if (minPurchase > 0 && totalAmount < minPurchase) {
+                if (minPurchase > 0 && minPurchaseBase < minPurchase) {
                     throw new Error(`Compra minima requerida: S/ ${minPurchase.toFixed(2)}`)
                 }
 
@@ -804,7 +883,7 @@ export async function POST(request: NextRequest) {
                     UPDATE "ticket_types"
                     SET "sold" = "sold" + ${r.quantity}
                     WHERE "id" = ${r.ticketTypeId}
-                      AND "eventId" = ${eventId}
+                      AND "eventId" = ${r.eventId}
                       AND "isActive" = true
                       AND ("capacity" = 0 OR "sold" + ${r.quantity} <= "capacity")
                     RETURNING "id"
@@ -910,6 +989,7 @@ export async function POST(request: NextRequest) {
             message.includes("dia") ||
             message.includes("turno") ||
             message.includes("Servilex") ||
+            message.includes("por separado") ||
             message.includes("ABIO") ||
             message.includes("horario") ||
             message.includes("sede del evento")

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser, hasRole } from "@/lib/auth"
+import { formatOrderEventTitles } from "@/lib/order-events"
 export const runtime = "nodejs"
 
 export async function GET(
@@ -54,7 +55,8 @@ export async function GET(
             )
         }
 
-        const eventTitle = order.orderItems[0]?.ticketType?.event.title || null
+        // Una orden puede llevar entradas de varios eventos: se nombran todos.
+        const eventTitle = formatOrderEventTitles(order.orderItems.map((item) => item.ticketType?.event.title))
 
         return NextResponse.json(
             {

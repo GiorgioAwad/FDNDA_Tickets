@@ -21,6 +21,7 @@ import {
 import { Prisma, type InvoiceStatus } from "@prisma/client"
 import { ensureMembershipScheduleCatalog } from "@/lib/membership-schedule-catalog"
 import { normalizeScheduleSelections } from "@/lib/ticket-schedule"
+import { formatOrderEventTitles } from "@/lib/order-events"
 
 export interface FulfillOrderResult {
     success: boolean
@@ -697,7 +698,9 @@ export async function fulfillPaidOrder({
 
     if (ticketOrderItems.length > 0) {
         const firstTicketItem = ticketOrderItems[0]
-        const eventTitle = firstTicketItem.ticketType.event.title || "Evento FDNDA"
+        // Una orden puede llevar entradas de varios eventos: se nombran todos.
+        const eventTitle =
+            formatOrderEventTitles(ticketOrderItems.map((item) => item.ticketType.event.title)) || "Evento FDNDA"
         const eventId = firstTicketItem.ticketType.eventId
         const ticketCount = ticketOrderItems.reduce(
             (sum: number, item: { quantity: number }) => sum + item.quantity,

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server"
 import { prisma } from "@/lib/prisma"
 import { getCurrentUser } from "@/lib/auth"
 import { extractOrderPaymentDetails } from "@/lib/payment-details"
+import { allocateAmountsProportionally } from "@/lib/order-revenue"
 import {
     getCurrentLimaMonth,
     getLimaDateKey,
@@ -93,7 +94,7 @@ export async function GET(request: NextRequest) {
                 },
                 select: {
                     totalAmount: true,
-                    orderItems: { select: { ticketType: { select: { eventId: true } } } },
+                    orderItems: { select: { subtotal: true, ticketType: { select: { eventId: true } } } },
                 },
             }),
         ])
@@ -109,25 +110,47 @@ export async function GET(request: NextRequest) {
             )
             : monthlyOrders
 
+        // Una orden puede llevar entradas de varios eventos. Al filtrar por evento
+        // se cuenta solo la parte de ese evento (total cobrado repartido por ítem,
+        // como en el reporte por evento); con un solo evento da el total completo.
+        const orderAmountForFilter = (order: {
+            totalAmount: Prisma.Decimal
+            orderItems: Array<{ subtotal: Prisma.Decimal; ticketType: { eventId: string } | null }>
+        }) => {
+            if (!eventId) return Number(order.totalAmount)
+            const allocated = allocateAmountsProportionally(
+                order.orderItems.map((item) => Number(item.subtotal)),
+                Number(order.totalAmount)
+            )
+            return order.orderItems.reduce(
+                (sum, item, index) => (item.ticketType?.eventId === eventId ? sum + (allocated[index] || 0) : sum),
+                0
+            )
+        }
+
         const totalRevenue = filteredOrders.reduce(
-            (sum: number, order: ReportOrderItem) => sum + Number(order.totalAmount),
+            (sum: number, order: ReportOrderItem) => sum + orderAmountForFilter(order),
             0
         )
         const totalOrders = filteredOrders.length
         const ticketsSold = filteredOrders.reduce(
             (sum: number, order: ReportOrderItem) =>
-                sum + order.orderItems.reduce((itemSum, item) => itemSum + item.quantity, 0),
+                sum + order.orderItems.reduce(
+                    (itemSum, item) =>
+                        !eventId || item.ticketType?.eventId === eventId ? itemSum + item.quantity : itemSum,
+                    0
+                ),
             0
         )
         const monthToDateRevenue = filteredMonthlyOrders.reduce(
-            (sum, order) => sum + Number(order.totalAmount),
+            (sum, order) => sum + orderAmountForFilter(order),
             0
         )
 
         const salesByDay: Record<string, number> = {}
         filteredOrders.forEach((order: ReportOrderItem) => {
             const day = getLimaDateKey(order.paidAt || order.createdAt)
-            salesByDay[day] = (salesByDay[day] || 0) + Number(order.totalAmount)
+            salesByDay[day] = (salesByDay[day] || 0) + orderAmountForFilter(order)
         })
 
         const chartData = Object.entries(salesByDay)

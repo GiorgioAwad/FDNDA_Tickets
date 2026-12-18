@@ -613,8 +613,10 @@ export default function CheckoutPage() {
                     code: discountCode,
                     eventId: items[0]?.eventId,
                     subtotal: total,
+                    // El carrito puede mezclar eventos: cada ítem lleva el suyo.
                     items: items.map((item) => ({
                         ticketTypeId: item.ticketTypeId,
+                        eventId: item.eventId,
                         quantity: item.quantity,
                         unitPrice: item.price,
                         attendees: item.attendees.map((attendee) => ({
@@ -677,6 +679,8 @@ export default function CheckoutPage() {
 
         try {
             const orderPayload = {
+                // Solo por compatibilidad: el servidor toma el evento de cada ítem
+                // (el carrito puede mezclar eventos en un solo pago).
                 eventId: items[0]?.eventId,
                 items: items.map((item) => ({
                     ticketTypeId: item.ticketTypeId,
