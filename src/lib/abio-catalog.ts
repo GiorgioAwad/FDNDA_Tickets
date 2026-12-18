@@ -228,7 +228,8 @@ export function parseScheduleTimeWindow(diaDescripcion: string): {
     duracionHoras: number | null
 } {
     const normalized = normalizeString(diaDescripcion)
-    const match = normalized.match(/(\d{2}:\d{2})\s*-\s*(\d{2}:\d{2})/)
+    // ABIO también envía HH:mm:00. Evitar leer los minutos y segundos como HH:mm.
+    const match = normalized.match(/(?:^|[^\d:])(\d{2}:\d{2})(?::\d{2})?\s*-\s*(\d{2}:\d{2})(?::\d{2})?(?![\d:])/)
     const horaInicio = match?.[1] || null
     const horaFin = match?.[2] || null
     return {
